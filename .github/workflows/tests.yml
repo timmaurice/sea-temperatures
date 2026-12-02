@@ -38,10 +38,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # No pytest-homeassistant-custom-component: it pins one exact core and
-          # lags behind releases. tests/conftest.py builds the test instance from
-          # the installed core, so this always tests the newest Home Assistant.
-          pip install homeassistant beautifulsoup4 lxml pytest pytest-asyncio pytest-socket aiohttp
+          # pytest-homeassistant is Home Assistant's own test package. Core publishes it
+          # with every release and pins that release, so this tests the newest core.
+          pip install pytest-homeassistant beautifulsoup4 lxml aiohttp
 
       - name: Report and check the resolved core
         run: |
@@ -83,7 +82,7 @@ jobs:
 
       - name: Run tests (offline)
         run: |
-          # Run the full test suite offline: pyproject.toml has pytest-socket block the network.
+          # Run the full test suite offline: pytest-homeassistant blocks the network.
           PYTHONPATH=. pytest tests
 
   test-frontend:
