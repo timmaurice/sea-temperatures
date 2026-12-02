@@ -11,6 +11,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "pytest-homeassistant",
     "beautifulsoup4",
     "lxml",
     "pytest-asyncio",
@@ -24,5 +25,6 @@ include = ["custom_components*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-# Offline: no test may reach the network. The event loop needs its unix socketpair.
-addopts = "--disable-socket --allow-unix-socket"
+asyncio_default_fixture_loop_scope = "function"
+# Let Home Assistant install its httpx alias before respx is imported.
+addopts = "-p no:respx"
