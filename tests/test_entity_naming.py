@@ -10,10 +10,10 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest import MockConfigEntry
 from homeassistant.const import ATTR_FRIENDLY_NAME, ATTR_ICON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.seatemperatures import build_unique_id
 from custom_components.seatemperatures.const import (
@@ -35,11 +35,6 @@ PAYLOAD = {
         "average": {"min": 10.5, "max": 13.2, "avg": 12.126},
     },
 }
-
-
-@pytest.fixture(autouse=True)
-def _custom_integrations(enable_custom_integrations: None) -> None:
-    """Let the test instance load custom_components/seatemperatures."""
 
 
 async def _setup_over_an_old_registry_entry(
