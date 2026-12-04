@@ -154,6 +154,8 @@ The sensor is named after its device class in your Home Assistant language, so i
 
 The `charts` attribute holds the 30-day series as `charts.last_thirty` with `labels` and `series`. Labels are full ISO calendar dates (`YYYY-MM-DD`); earlier releases emitted `MM-DD`, which the card still accepts when reading a restored state.
 
+<!-- ha-marketplace:exclude-start -->
+
 ## Development
 
 <details>
@@ -191,6 +193,8 @@ Global setup starts the container, onboards the test user and adds a config entr
 instance has none. The same steps run in CI (job `e2e` in `.github/workflows/tests.yml`).
 
 </details>
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Contributions
 
