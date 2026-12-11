@@ -225,6 +225,6 @@ function(t){return(e,n,i)=>((t,e,n)=>(n.configurable=!0,n.enumerable=!0,Reflect.
           ></ha-form>
         </div>
       </ha-card>
-    `}static{this.styles=o`
+    `}}ds.styles=o`
     ${a(os)}
-  `}}t([_t({attribute:!1})],ds.prototype,"hass",void 0),t([ft()],ds.prototype,"_config",void 0),t([ft()],ds.prototype,"_draftPlace",void 0);const ps="sea-temperatures-card-editor";customElements.get(ps)||customElements.define(ps,ds);var _s=Object.freeze({__proto__:null,SeaTemperaturesCardEditor:ds});export{as as SeaTemperaturesCard};
+  `,t([_t({attribute:!1})],ds.prototype,"hass",void 0),t([ft()],ds.prototype,"_config",void 0),t([ft()],ds.prototype,"_draftPlace",void 0);const ps="sea-temperatures-card-editor";customElements.get(ps)||customElements.define(ps,ds);var _s=Object.freeze({__proto__:null,SeaTemperaturesCardEditor:ds});export{as as SeaTemperaturesCard};
