@@ -27,7 +27,6 @@ class SeaTemperatureData:
     today: float | None = None
     yesterday: float | None = None
     last_week: float | None = None
-    last_year: float | None = None
     average_min: float | None = None
     average_max: float | None = None
     average_avg: float | None = None
@@ -42,7 +41,7 @@ class SeaTemperatureData:
         if self.date is not None:
             payload["date"] = self.date
 
-        for key in ("today", "yesterday", "last_week", "last_year"):
+        for key in ("today", "yesterday", "last_week"):
             value = getattr(self, key)
             if value is not None:
                 sst[key] = value

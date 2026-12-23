@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -35,31 +33,14 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
 
 
-def _to_float(val: Any, round_to: int | None = None) -> float | str:
-    """Safely convert a value to float if possible."""
-    try:
-        f_val = float(val)
-        return round(f_val, round_to) if round_to is not None else f_val
-    except (ValueError, TypeError):
-        return val
-
-
-@dataclass(frozen=True, kw_only=True)
-class SeaTemperatureSensorEntityDescription(SensorEntityDescription):
-    """Class describing Sea Temperature sensor entities."""
-
-    data_key: str | None = None
-
-
 # Single sensor per place, representing "Today's Temperature"
-SENSORS: tuple[SeaTemperatureSensorEntityDescription, ...] = (
-    SeaTemperatureSensorEntityDescription(
+SENSORS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
         key="today",
         # No name and no icon: with has_entity_name, HA names an unnamed sensor
         # after its device class ("Temperature", "Temperatur", ...) in the
         # user's language, and the temperature device class brings the
         # mdi:thermometer default icon with it.
-        data_key="today",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
@@ -94,7 +75,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         self,
         coordinator: SeaTemperatureCoordinator,
         entry: SeaTemperatureConfigEntry,
-        description: SeaTemperatureSensorEntityDescription,
+        description: SensorEntityDescription,
     ):
         super().__init__(coordinator)
         self.entity_description = description
@@ -113,7 +94,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         self.entity_id = f"sensor.{DOMAIN}_{place_prefix}_{description.key}"
 
     @property
-    def native_value(self) -> float | str | None:
+    def native_value(self) -> float | None:
         """Return the state of the sensor."""
         # native_value is read on every state write, so nothing here logs the
         # payload: it carries the 30-point chart series, and one place turned
@@ -121,13 +102,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         if not self.coordinator.data:
             return None
 
-        # Try to get data from 'sst' nesting if it exists
-        data = self.coordinator.data.get("sst", self.coordinator.data)
-
-        if self.entity_description.data_key in data:
-            return _to_float(data[self.entity_description.data_key])
-
-        return None
+        return self.coordinator.data["sst"].get(self.entity_description.key)
 
     @property
     def extra_state_attributes(self):
@@ -136,10 +111,10 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
             return None
 
         data = self.coordinator.data
-        sst_data = data.get("sst", {})
+        sst_data = data["sst"]
 
         attrs = {}
-        for attr_key in ["yesterday", "last_week", "last_year"]:
+        for attr_key in ["yesterday", "last_week"]:
             if attr_key in sst_data:
                 attrs[attr_key] = sst_data[attr_key]
 
@@ -149,9 +124,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         if "average" in sst_data:
             for avg_key in ["min", "max", "avg"]:
                 if avg_key in sst_data["average"]:
-                    attrs[f"average_{avg_key}"] = _to_float(
-                        sst_data["average"][avg_key], round_to=2
-                    )
+                    attrs[f"average_{avg_key}"] = round(sst_data["average"][avg_key], 2)
 
         if "charts" in data:
             attrs["charts"] = data["charts"]
@@ -162,7 +135,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         attrs["place"] = self._place_name
         attrs["path"] = self._entry.data.get(CONF_PATH, "")
 
-        return attrs if attrs else None
+        return attrs
 
     @property
     def device_info(self):

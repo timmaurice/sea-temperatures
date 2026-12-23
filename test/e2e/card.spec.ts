@@ -30,7 +30,6 @@ const ATTRIBUTES = {
   state_class: 'measurement',
   yesterday: 21.5,
   last_week: 20.1,
-  last_year: 19.4,
   date: '2026-09-10',
   average_min: 17.36,
   average_max: 21.3,
