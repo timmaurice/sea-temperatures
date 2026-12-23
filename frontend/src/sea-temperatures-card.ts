@@ -287,7 +287,8 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
 
   private _computePlacesData(hass: HomeAssistant, config: SeaTemperaturesCardConfig): SeaTemperatureData[] {
     const places: SeaTemperatureData[] = [];
-    const allEntities = Object.values(hass.states);
+    // Only a device-id place needs the full list, and this runs on every state change.
+    let allEntities: HassEntity[] | undefined;
 
     config.places.forEach((place: PlaceConfig) => {
       const target = typeof place === 'string' ? place : place.device;
@@ -310,6 +311,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       } else {
         // Target is likely a device_id
         deviceId = target;
+        allEntities ??= Object.values(hass.states);
         const deviceEntities = allEntities.filter(
           (entity) => hass.entities[entity.entity_id]?.device_id === deviceId && entity.entity_id.startsWith('sensor.'),
         );
