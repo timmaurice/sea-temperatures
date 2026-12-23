@@ -40,7 +40,9 @@ jobs:
           python -m pip install --upgrade pip
           # pytest-homeassistant is Home Assistant's own test package. Core publishes it
           # with every release and pins that release, so this tests the newest core.
-          pip install pytest-homeassistant beautifulsoup4 lxml aiohttp
+          # The bluetooth extra pins habluetooth to the version that core ships; without
+          # it pip takes the newest one and every test fails in a bluetooth fixture.
+          pip install 'pytest-homeassistant[bluetooth]>=2026.11' aiohttp
 
       - name: Report and check the resolved core
         run: |

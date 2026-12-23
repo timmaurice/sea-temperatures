@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from custom_components.seatemperatures.const import (
     CONF_PATH,
     CONF_PLACE,
     CONF_PLACE_ID,
+    DOMAIN,
 )
 from custom_components.seatemperatures.coordinator import SeaTemperatureCoordinator
 from custom_components.seatemperatures.parser import (
@@ -48,6 +50,8 @@ def mock_hass():
     hass = AsyncMock()
     hass.data = {}
     hass.config_entries = SimpleNamespace(async_update_entry=MagicMock())
+    hass.loop = MagicMock()
+    hass.async_add_executor_job.side_effect = lambda job: job()
     return hass
 
 
@@ -207,7 +211,7 @@ async def test_get_location_by_place_id_uses_map_locations(mock_hass) -> None:
         "custom_components.seatemperatures.api.async_get_clientsession"
     ) as mock_session:
         mock_response = AsyncMock()
-        mock_response.json.return_value = payload
+        mock_response.read.return_value = json.dumps(payload).encode()
         mock_response.raise_for_status = MagicMock()
         mock_session.return_value.get.return_value.__aenter__.return_value = (
             mock_response
@@ -236,7 +240,7 @@ async def test_get_location_by_place_id_falls_back_to_sea_prefix(mock_hass) -> N
         "custom_components.seatemperatures.api.async_get_clientsession"
     ) as mock_session:
         mock_response = AsyncMock()
-        mock_response.json.return_value = payload
+        mock_response.read.return_value = json.dumps(payload).encode()
         mock_response.raise_for_status = MagicMock()
         mock_session.return_value.get.return_value.__aenter__.return_value = (
             mock_response
@@ -596,7 +600,7 @@ async def test_every_request_carries_an_explicit_timeout(mock_hass) -> None:
         get = mock_session.return_value.get
         mock_response = AsyncMock()
         mock_response.text.return_value = load_fixture("copenhagen.html")
-        mock_response.json.return_value = {"locations": []}
+        mock_response.read.return_value = b'{"locations": []}'
         mock_response.raise_for_status = MagicMock()
         get.return_value.__aenter__.return_value = mock_response
 
@@ -624,7 +628,7 @@ async def test_map_locations_are_cached_within_the_ttl(mock_hass) -> None:
         "custom_components.seatemperatures.api.async_get_clientsession"
     ) as mock_session:
         mock_response = AsyncMock()
-        mock_response.json.return_value = payload
+        mock_response.read.return_value = json.dumps(payload).encode()
         mock_response.raise_for_status = MagicMock()
         mock_session.return_value.get.return_value.__aenter__.return_value = (
             mock_response
@@ -637,6 +641,47 @@ async def test_map_locations_are_cached_within_the_ttl(mock_hass) -> None:
 
     assert first == second
     assert "sea-1" in first
+
+
+async def test_map_locations_are_parsed_outside_the_event_loop(mock_hass) -> None:
+    """2 MB of JSON and 19k path checks would stall Home Assistant meanwhile."""
+    raw = b'{"locations": []}'
+    mock_hass.async_add_executor_job.side_effect = None
+    mock_hass.async_add_executor_job.return_value = {"sea-1": {}}
+
+    with patch(
+        "custom_components.seatemperatures.api.async_get_clientsession"
+    ) as mock_session, patch(
+        "custom_components.seatemperatures.api.parse_map_locations"
+    ) as parse:
+        mock_response = AsyncMock()
+        mock_response.read.return_value = raw
+        mock_response.raise_for_status = MagicMock()
+        mock_session.return_value.get.return_value.__aenter__.return_value = (
+            mock_response
+        )
+
+        assert await SeaTemperatureAPI(mock_hass).get_map_locations() == {"sea-1": {}}
+
+        parse.assert_not_called()
+        (job,) = mock_hass.async_add_executor_job.call_args.args
+        job()
+        parse.assert_called_once_with({"locations": []})
+
+
+async def test_a_location_list_that_is_not_json_is_a_failed_fetch(mock_hass) -> None:
+    """A login page of a hotel network answers 200 with HTML."""
+    with patch(
+        "custom_components.seatemperatures.api.async_get_clientsession"
+    ) as mock_session:
+        mock_response = AsyncMock()
+        mock_response.read.return_value = b"<html>Please log in</html>"
+        mock_response.raise_for_status = MagicMock()
+        mock_session.return_value.get.return_value.__aenter__.return_value = (
+            mock_response
+        )
+
+        assert await SeaTemperatureAPI(mock_hass).get_map_locations() is None
 
 
 async def test_map_locations_are_refetched_once_the_ttl_expires(mock_hass) -> None:
@@ -658,22 +703,25 @@ async def test_map_locations_are_refetched_once_the_ttl_expires(mock_hass) -> No
         "custom_components.seatemperatures.api.async_get_clientsession"
     ) as mock_session:
         mock_response = AsyncMock()
-        mock_response.json.side_effect = [first_payload, second_payload]
+        mock_response.read.side_effect = [
+            json.dumps(first_payload).encode(),
+            json.dumps(second_payload).encode(),
+        ]
         mock_response.raise_for_status = MagicMock()
         mock_session.return_value.get.return_value.__aenter__.return_value = (
             mock_response
         )
 
-        with patch(
-            "custom_components.seatemperatures.api.time.monotonic", return_value=0.0
-        ):
-            first = await api.get_map_locations()
+        first = await api.get_map_locations()
 
-        with patch(
-            "custom_components.seatemperatures.api.time.monotonic",
-            return_value=MAP_LOCATIONS_TTL + 1.0,
-        ):
-            second = await api.get_map_locations()
+        # Fire the timer: it has to free the list itself, not only mark it as old.
+        mock_hass.loop.call_later.assert_called_once()
+        delay, drop, *args = mock_hass.loop.call_later.call_args.args
+        assert delay == MAP_LOCATIONS_TTL
+        drop(*args)
+        assert mock_hass.data == {DOMAIN: {}}
+
+        second = await api.get_map_locations()
 
         assert mock_session.return_value.get.call_count == 2
 

@@ -316,6 +316,31 @@ describe('SeaTemperaturesCard', () => {
       card.remove();
     });
 
+    it.each([
+      [
+        'display precision',
+        { entities: { 'sensor.sea_temp_sensor': { device_id: 'device-1', display_precision: 2 } } },
+        '.temp-value',
+        '21.00',
+      ],
+      [
+        'number format',
+        { locale: { language: 'en', number_format: 'decimal_comma' } },
+        '.stat-item:first-child .stat-value',
+        '20,5°C',
+      ],
+      ['device name', { devices: { 'device-1': { id: 'device-1', name: 'Renamed' } } }, '.place-name', 'Renamed'],
+    ])('applies a changed %s without waiting for a new reading', async (_name, change, selector, expected) => {
+      const card = await setupCard({});
+      expect(card.shadowRoot?.querySelector(selector)?.textContent?.trim()).not.toBe(expected);
+
+      card.hass = { ...card.hass, ...change } as unknown as HomeAssistant;
+      await card.updateComplete;
+
+      expect(card.shadowRoot?.querySelector(selector)?.textContent?.trim()).toBe(expected);
+      card.remove();
+    });
+
     it('renders trend icons strictly when show_trend is true or omitted', async () => {
       // For this to show we need history fetched (which sets _historyState)
       const cardEnabled = await setupCard({ show_trend: true });

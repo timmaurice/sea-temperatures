@@ -36,7 +36,6 @@ template:
           state_class: measurement
           yesterday: 19.97
           last_week: 19.35
-          last_year: 18.98
           date: "2026-05-18"
           average_min: 17.36
           average_max: 21.3
@@ -53,7 +52,6 @@ template:
           state_class: measurement
           yesterday: 19.97
           last_week: 19.35
-          last_year: 18.98
           date: "2026-05-18"
           average_min: 17.36
           average_max: 21.3
@@ -70,7 +68,6 @@ template:
           state_class: measurement
           yesterday: 18.2
           last_week: 17.5
-          last_year: 17.0
           date: "2026-05-18"
           average_min: 12.0
           average_max: 22.0
