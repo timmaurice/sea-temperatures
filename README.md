@@ -106,7 +106,7 @@ yourself:
 lovelace:
   mode: yaml
   resources:
-    - url: /seatemperatures_frontend/sea-temperatures-card.js?v=3.5.1
+    - url: /seatemperatures_frontend/sea-temperatures-card.js?v=3.5.2
       type: module
 ```
 
