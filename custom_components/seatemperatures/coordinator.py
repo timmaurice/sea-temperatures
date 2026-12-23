@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import SeaTemperatureAPI, SeaTemperatureError
+from .api import SITE_ERROR_RETRY_AFTER, SeaTemperatureAPI, SeaTemperatureError
 from .const import (
     CONF_PATH,
     CONF_PLACE,
@@ -81,6 +81,10 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         The coordinator logs an UpdateFailed once and stays quiet while the failure
         persists, so the API layer deliberately reports nothing of its own.
         """
+        # retry_after also replaces the poll interval once the entry is set up,
+        # and the interval is never shorter: pass it on for the setup only.
+        in_setup = self.data is None
+
         if not self._location_path:
             raise UpdateFailed(
                 "No location path configured. Remove and re-add the integration."
@@ -89,12 +93,17 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             data = await self._api.get_temperatures(self._location_path)
         except SeaTemperatureError as err:
-            raise UpdateFailed(str(err)) from err
+            raise UpdateFailed(
+                str(err), retry_after=err.retry_after if in_setup else None
+            ) from err
 
         # The parser always returns {"sst": {}}, which is truthy, so an empty
         # parse (page layout changed) has to be detected on the reading itself.
         # 0.0 °C is a valid reading, so test for None, not falsiness.
         if not data or data.get("sst", {}).get("today") is None:
-            raise UpdateFailed(f"Failed to fetch data for place {self._place_name}")
+            raise UpdateFailed(
+                f"Failed to fetch data for place {self._place_name}",
+                retry_after=SITE_ERROR_RETRY_AFTER if in_setup else None,
+            )
 
         return data

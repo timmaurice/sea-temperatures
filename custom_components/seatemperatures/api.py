@@ -13,6 +13,7 @@ from .const import (
     BASE_URL,
     DEFAULT_USER_AGENT,
     DOMAIN,
+    MIN_SCAN_INTERVAL_HOURS,
 )
 from .parser import parse_location_page, validate_location_path
 
@@ -28,6 +29,13 @@ REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 # process lifetime, so a beach the site added only showed up after a restart.
 MAP_LOCATIONS_TTL = 3600.0
 
+# How long a failed setup waits when the site itself answered with an error or a
+# page without a reading: asking again within minutes only adds to its load. An
+# hour is the shortest poll interval the options flow offers, so a failing setup
+# never asks more often than a working one may. Core reads it from 2026.11 on;
+# older cores ignore it and keep retrying every 10 minutes at most.
+SITE_ERROR_RETRY_AFTER = MIN_SCAN_INTERVAL_HOURS * 3600.0
+
 
 class SeaTemperatureError(Exception):
     """Raised when a location could not be fetched.
@@ -35,7 +43,29 @@ class SeaTemperatureError(Exception):
     The message is meant to be handed to UpdateFailed: the coordinator already
     logs a failed refresh, so logging it here as well printed every outage
     twice.
+
+    ``retry_after`` is None when the site was never reached. Home Assistant's
+    own setup retry (seconds at first, 10 minutes at most) then stays in charge,
+    so the sensor is back soon after the user's network is.
     """
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        """Keep the wait the setup retry should honour."""
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _retry_after(err: Exception) -> float | None:
+    """Return how long to leave the site alone after a failed request."""
+    if isinstance(err, aiohttp.ClientConnectionError):
+        return None
+
+    headers = getattr(err, "headers", None) or {}
+    try:
+        return max(SITE_ERROR_RETRY_AFTER, float(headers.get("Retry-After", 0)))
+    except ValueError:
+        # shortcut: the HTTP-date form of the header is not read, the hour applies.
+        return SITE_ERROR_RETRY_AFTER
 
 
 def parse_map_locations(data: Any) -> dict[str, dict[str, str]]:
@@ -119,7 +149,8 @@ class SeaTemperatureAPI:
                 html = await response.text()
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SeaTemperatureError(
-                f"Error fetching temperature data for path {normalized_path}: {err}"
+                f"Error fetching temperature data for path {normalized_path}: {err}",
+                _retry_after(err),
             ) from err
 
         return parse_location_page(html).as_legacy_payload()

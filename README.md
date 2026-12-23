@@ -73,6 +73,12 @@ to **Settings** -> **Devices & Services** -> **Sea Temperatures** -> **Configure
 and set the interval (1-24 hours). The entry reloads itself; nothing is deleted,
 so the recorded history is kept.
 
+If the first fetch fails, Home Assistant tries again by itself. When the site
+could not be reached at all, that happens within seconds at first and every 10
+minutes at most. When the site answered with an error or without a reading, the
+next try comes after an hour (Home Assistant 2026.11 or newer), so a site in
+trouble is left alone. To try at once, reload the entry from its menu.
+
 Repointing an existing entry at a _different_ place is deliberately not offered:
 one entity holding two locations' readings would corrupt its long-term
 statistics. Add a second entry instead.
