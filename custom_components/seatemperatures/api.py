@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import json
 import logging
-import time
 from typing import Any
 
 import aiohttp
@@ -25,8 +25,8 @@ _MAP_LOCATIONS_CACHE = "map_locations_cache"
 # would sit on that one request instead of failing and retrying two hours later.
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 
-# The map-locations payload is ~19k rows and was previously cached for the whole
-# process lifetime, so a beach the site added only showed up after a restart.
+# The parsed map-locations list is ~19k rows, too big to keep for a few clicks.
+# An hour still lets someone add several places from one download.
 MAP_LOCATIONS_TTL = 3600.0
 
 # How long a failed setup waits when the site itself answered with an error or a
@@ -159,16 +159,13 @@ class SeaTemperatureAPI:
         """Fetch the map-locations payload, cached for MAP_LOCATIONS_TTL seconds.
 
         The config flow and the legacy place_id migration both read this list,
-        and both run several times in a row - but a cache that never expires
-        means a newly published location stays invisible until Home Assistant
-        restarts, so the entry carries a monotonic timestamp.
+        and both run several times in a row. A timer drops it afterwards, which
+        frees the memory and lets a newly published location show up.
         """
         domain_data = self.hass.data.setdefault(DOMAIN, {})
         cached = domain_data.get(_MAP_LOCATIONS_CACHE)
         if cached is not None:
-            cached_at, mapping = cached
-            if time.monotonic() - cached_at < MAP_LOCATIONS_TTL:
-                return mapping
+            return cached
 
         session = async_get_clientsession(self.hass)
         try:
@@ -176,11 +173,18 @@ class SeaTemperatureAPI:
                 API_URL_MAP_LOCATIONS, headers=self._headers, timeout=REQUEST_TIMEOUT
             ) as response:
                 response.raise_for_status()
-                mapping = parse_map_locations(await response.json())
-        except (aiohttp.ClientError, TimeoutError) as err:
+                raw = await response.read()
+            # 2 MB of JSON: parsing it in the event loop stalls Home Assistant.
+            mapping = await self.hass.async_add_executor_job(
+                lambda: parse_map_locations(json.loads(raw))
+            )
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             # Debug only: the config flow and the migration both report this.
             _LOGGER.debug("Error fetching SeaTemperatures map locations: %s", err)
             return None
 
-        domain_data[_MAP_LOCATIONS_CACHE] = (time.monotonic(), mapping)
+        domain_data[_MAP_LOCATIONS_CACHE] = mapping
+        self.hass.loop.call_later(
+            MAP_LOCATIONS_TTL, domain_data.pop, _MAP_LOCATIONS_CACHE, None
+        )
         return mapping
