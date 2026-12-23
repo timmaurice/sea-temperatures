@@ -259,7 +259,7 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
-class SeaTemperatureOptionsFlow(config_entries.OptionsFlow):
+class SeaTemperatureOptionsFlow(config_entries.OptionsFlowWithReload):
     """Let an existing entry be re-tuned without being deleted.
 
     Only the poll interval is offered. Repointing an entry at a different beach
@@ -268,11 +268,8 @@ class SeaTemperatureOptionsFlow(config_entries.OptionsFlow):
     readings into one long-term statistic - the history this flow exists to
     protect. A different place is a different entry.
 
-    The reload that makes a new interval take effect comes from the update
-    listener ``async_setup_entry`` registers, not from a base class:
-    ``OptionsFlowWithReload`` only exists from core 2025.8 on, and buying that
-    convenience with a narrower supported range is a bad trade. Note the two are
-    mutually exclusive - core rejects an entry that has both.
+    The coordinator reads the interval once, at setup, so the entry has to be
+    reloaded after a save; the base class does that.
     """
 
     async def async_step_init(
