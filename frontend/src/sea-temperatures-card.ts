@@ -427,6 +427,10 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       return (
         hasChanged ||
         oldHass.language !== this.hass.language ||
+        // Number format, display precision and device names: the card shows all three.
+        oldHass.locale !== this.hass.locale ||
+        oldHass.entities !== this.hass.entities ||
+        oldHass.devices !== this.hass.devices ||
         changedProperties.has('_chartData') ||
         changedProperties.has('_chartWidth') ||
         this._chartSourcesChanged()
