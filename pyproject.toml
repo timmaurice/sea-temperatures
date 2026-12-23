@@ -11,9 +11,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "pytest-homeassistant",
-    "beautifulsoup4",
-    "lxml",
+    # The extra pins habluetooth to the version this core ships. Without it pip
+    # takes the newest one, and every test fails in a Home Assistant fixture.
+    # The floor keeps pip from falling back to the unrelated 0.1 releases.
+    "pytest-homeassistant[bluetooth]>=2026.11",
     "pytest-asyncio",
     "pytest-socket",
     "ruff",
