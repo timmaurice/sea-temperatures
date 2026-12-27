@@ -15,7 +15,7 @@ This custom integration for Home Assistant shows the sea temperature at any coas
 
 ## Features
 
-- **Global Coverage**: Search for any beach, town or island near the sea.
+- **Global Coverage**: Search for any beach, town or island near the sea, any large lake, and most lakes in the Alps.
 - **Detailed Attributes**: Provides today's temperature alongside yesterday, last week, 10-year averages, and a 30-day chart.
 - **Device per Place**: Creates a dedicated device in Home Assistant for each monitored location.
 - **Bundled Custom Card**: Displays current temperatures, a trend indicator (↑/↓/→) against the `yesterday` value, and a 30-day D3 historical area chart.
@@ -67,8 +67,12 @@ Configuration is done entirely through the Home Assistant UI.
 The readings come from a grid with cells about 28 km wide. The integration uses
 the nearest cell with a sea temperature, up to about 100 km away, so the water
 right at the beach can be warmer or colder. NOAA publishes one reading a day,
-about two days later; the `date` attribute tells which day it is for. Inland
-lakes and rivers are mostly not covered.
+about two days later; the `date` attribute tells which day it is for.
+
+**Lakes** use two other sources, whose values are calculated, not measured:
+
+- Lakes in and around the Alps: [Alplakes](https://www.alplakes.eawag.ch) by Eawag (CC BY 4.0), about 125 lakes. One value for the whole lake at 1 m depth, so the water at the shore can be several degrees warmer in spring.
+- Other large lakes: the DWD ICON weather model by [Open-Meteo](https://open-meteo.com) (CC BY 4.0), without a 10-year average. Lakes too small for the model's grid cannot be added, and lakes close to freezing only once they are warmer.
 
 Places added before version 4.0 keep their sensor and history. They are moved to
 the nearest grid cell automatically. A place that can't be moved shows an error:

@@ -82,7 +82,9 @@ async def _setup_over_an_old_registry_entry(
         api.return_value.get_legacy_coordinates = AsyncMock(
             return_value=(54.9085, 8.3098)
         )
-        api.return_value.find_sea_cell = AsyncMock(return_value=(54.875, 8.375))
+        api.return_value.find_water = AsyncMock(
+            return_value={"latitude": 54.875, "longitude": 8.375}
+        )
         api.return_value.get_temperatures = AsyncMock(return_value=PAYLOAD)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

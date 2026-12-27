@@ -10,7 +10,7 @@
       },
       "pick": {
         "title": "Scegli un luogo",
-        "description": "Viene usata la temperatura del mare più vicina entro circa 100 km. La maggior parte dei laghi e dei fiumi non è coperta. Non è il luogo giusto? Modifica il testo di ricerca e invia di nuovo. Risultati © i contributori di OpenStreetMap.",
+        "description": "Viene usata la temperatura del mare più vicina entro circa 100 km. Per i laghi grandi e quelli alpini i valori sono calcolati, non misurati. Non è il luogo giusto? Modifica il testo di ricerca e invia di nuovo. Risultati © i contributori di OpenStreetMap.",
         "data": {
           "result": "Luogo",
           "query": "Ricerca"
@@ -21,7 +21,7 @@
       "search_failed": "La ricerca dei luoghi non ha risposto. Riprova più tardi.",
       "not_found": "Nessun luogo trovato. Controlla l'ortografia o prova con una località vicina.",
       "cannot_connect": "Impossibile connettersi a NOAA. Riprova più tardi.",
-      "no_sea": "Non c'è una temperatura del mare vicino a questo luogo. Scegli un luogo più vicino al mare.",
+      "no_sea": "Non c'è una temperatura dell'acqua per questo luogo. I laghi piccoli fuori dalle Alpi non sono coperti.",
       "unknown": "Errore imprevisto."
     },
     "abort": {

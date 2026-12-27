@@ -10,7 +10,7 @@
       },
       "pick": {
         "title": "Choose a place",
-        "description": "The nearest sea temperature within about 100 km is used. Inland lakes and rivers are mostly not covered. Not the right place? Change the search text and submit again. Search results © OpenStreetMap contributors.",
+        "description": "The nearest sea temperature within about 100 km is used. For large lakes and lakes in the Alps, the values are calculated, not measured. Not the right place? Change the search text and submit again. Search results © OpenStreetMap contributors.",
         "data": {
           "result": "Place",
           "query": "Search"
@@ -21,7 +21,7 @@
       "search_failed": "The place search did not answer. Please try again later.",
       "not_found": "No place found. Check the spelling or try a nearby town.",
       "cannot_connect": "Failed to connect to NOAA. Please try again later.",
-      "no_sea": "There is no sea temperature near this place. Choose a place closer to the sea.",
+      "no_sea": "There is no water temperature for this place. Small lakes outside the Alps are not covered.",
       "unknown": "Unexpected error."
     },
     "abort": {

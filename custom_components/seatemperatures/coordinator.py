@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from collections.abc import Mapping
+from datetime import date, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -14,6 +15,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import SITE_ERROR_RETRY_AFTER, SeaTemperatureAPI, SeaTemperatureError
 from .const import (
+    CONF_COUNTRY,
+    CONF_LAKE,
     CONF_PATH,
     CONF_PLACE,
     CONF_SCAN_INTERVAL_HOURS,
@@ -36,7 +39,7 @@ def async_scan_interval(entry: ConfigEntry) -> timedelta:
     hours = entry.options.get(CONF_SCAN_INTERVAL_HOURS, DEFAULT_SCAN_INTERVAL_HOURS)
     try:
         hours = int(hours)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         hours = DEFAULT_SCAN_INTERVAL_HOURS
     if not MIN_SCAN_INTERVAL_HOURS <= hours <= MAX_SCAN_INTERVAL_HOURS:
         # The options flow bounds the form, but a hand-edited or older stored
@@ -74,8 +77,8 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=async_scan_interval(entry),
         )
 
-    async def _async_get_cell(self) -> tuple[float, float]:
-        """Return the grid cell to read, looking it up once for an older entry.
+    async def _async_get_source(self) -> Mapping[str, Any]:
+        """Return the entry data, looking the water up once for an older entry.
 
         Entries made before NOAA became the source only know a location path. This
         is not done in async_migrate_entry, because a migration that fails while
@@ -83,21 +86,31 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         data = self.config_entry.data
         if CONF_LATITUDE in data and CONF_LONGITUDE in data:
-            return data[CONF_LATITUDE], data[CONF_LONGITUDE]
+            return data
 
-        coordinates = await self._api.get_legacy_coordinates(data.get(CONF_PATH, ""))
-        cell = await self._api.find_sea_cell(*coordinates) if coordinates else None
-        if cell is None:
+        water = None
+        if coordinates := await self._api.get_legacy_coordinates(
+            data.get(CONF_PATH, "")
+        ):
+            water = await self._api.find_water(*coordinates)
+        elif places := await self._api.search_places(
+            # The former site's successor has no lakes, so those go by name.
+            ", ".join(filter(None, (data.get(CONF_PLACE), data.get(CONF_COUNTRY))))
+        ):
+            place = places[0]
+            water = await self._api.find_water(
+                place.latitude, place.longitude, place.is_lake
+            )
+        if water is None:
             raise ConfigEntryError(
-                f"No sea temperature is available for {self._place_name} any more. "
+                f"No water temperature is available for {self._place_name} any more. "
                 "Remove the entry and add the place again."
             )
 
         self.hass.config_entries.async_update_entry(
-            self.config_entry,
-            data={**data, CONF_LATITUDE: cell[0], CONF_LONGITUDE: cell[1]},
+            self.config_entry, data={**data, **water}
         )
-        return cell
+        return self.config_entry.data
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch one refresh, turning an API failure into a single logged one.
@@ -110,8 +123,7 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         in_setup = self.data is None
 
         try:
-            latitude, longitude = await self._async_get_cell()
-            data = await self._api.get_temperatures(latitude, longitude)
+            data = await self._api.get_temperatures(await self._async_get_source())
         except SeaTemperatureError as err:
             raise UpdateFailed(
                 str(err), retry_after=err.retry_after if in_setup else None
@@ -124,4 +136,30 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 retry_after=SITE_ERROR_RETRY_AFTER if in_setup else None,
             )
 
+        lake = self.config_entry.data.get(CONF_LAKE)
+        if lake and "average" not in data["sst"]:
+            # In the background: with its pauses it would hold up the setup.
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self._async_add_lake_average(lake, date.fromisoformat(data["date"])),
+                f"{self.name} average",
+            )
+
         return data
+
+    async def _async_add_lake_average(self, lake: str, day: date) -> None:
+        """Load the history of a lake and add its average to the current data."""
+        try:
+            await self._api.load_alplakes_history(lake, day)
+        except SeaTemperatureError as err:
+            # The next refresh goes on where this one stopped.
+            _LOGGER.debug("No 10-year average yet: %s", err)
+            return
+
+        average = self._api.alplakes_average(day)
+        if average and self.data and self.data["date"] == day.isoformat():
+            self.data = {
+                **self.data,
+                "sst": {**self.data["sst"], "average": average},
+            }
+            self.async_update_listeners()

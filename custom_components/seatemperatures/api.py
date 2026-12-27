@@ -1,25 +1,37 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
 import re
-from datetime import date, timedelta
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+from statistics import fmean
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
 
 import aiohttp
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    ALPLAKES_LIST_URL,
+    ALPLAKES_POINT_URL,
+    CONF_LAKE,
+    CONF_SOURCE,
     DATASET_HISTORY,
     DATASET_RECENT,
     DEFAULT_USER_AGENT,
+    DOMAIN,
     ERDDAP_URL,
     LEGACY_BASE_URL,
     MIN_SCAN_INTERVAL_HOURS,
+    OPEN_METEO_URL,
     SEARCH_URL,
+    SOURCE_ALPLAKES,
+    SOURCE_OPEN_METEO,
 )
 from .parser import validate_location_path
 
@@ -32,9 +44,33 @@ _COORDINATES_RE = re.compile(
 # How far from the chosen point a sea reading may be, in degrees. The grid has no
 # value for cells on land, and harbours and fjords are often in one.
 SEARCH_RADIUS = 1.0
+# A lake must not get the temperature of a coast nearby: only the cell it is in counts.
+LAKE_SEARCH_RADIUS = 0.125
 # The outermost cell centres; the server rejects a request beyond them.
 MAX_LATITUDE = 89.875
 MAX_LONGITUDE = 179.875
+
+# South, north, west and east of the lakes Alplakes knows.
+ALPLAKES_AREA = (44.5, 49.0, 5.0, 16.5)
+# Seconds between two requests for the history.
+ALPLAKES_PAUSE = 3
+# Lakes whose model has another name; of a divided lake, its main basin.
+ALPLAKES_MODELS = {
+    "ageri": "aegeri",
+    "alpnachersee": "lucernealpnachersee",
+    "constance": "upperconstance",
+    "lucerne": "lucernekreuztrichterandvitznauerbecken",
+    "lugano": "upperlugano",
+    "zurich": "lowerzurich",
+}
+
+# Water hardly changes over a day, land does: the largest mean daily swing, in
+# degrees, at which an Open-Meteo grid cell counts as a lake.
+MAX_LAKE_SWING = 1.5
+# Melting snow stays just as calm, at 0 °C: colder water cannot be told from it.
+MIN_LAKE_MEAN = 1.0
+# The points tried around a place, in degrees. Fine enough for a narrow lake.
+OPEN_METEO_STEPS = (-0.1, -0.05, 0, 0.05, 0.1)
 
 CHART_DAYS = 30
 AVERAGE_YEARS = 10
@@ -102,6 +138,7 @@ class Place(NamedTuple):
     country: str
     latitude: float
     longitude: float
+    is_lake: bool = False
 
     @property
     def display_name(self) -> str:
@@ -118,6 +155,13 @@ def _years_before(day: date, years: int) -> date:
         return day.replace(year=day.year - years, day=28)
 
 
+def _average(values: list[float]) -> dict[str, float]:
+    """Return low, high and mean, or nothing without values."""
+    if not values:
+        return {}
+    return {"min": min(values), "max": max(values), "avg": fmean(values)}
+
+
 class SeaTemperatureAPI:
     """API to fetch sea temperature data."""
 
@@ -126,6 +170,7 @@ class SeaTemperatureAPI:
         self.hass = hass
         self._headers = {"User-Agent": DEFAULT_USER_AGENT}
         self._averages: tuple[date, dict[str, float]] | None = None
+        self._lake_history: dict[date, float] = {}
 
     async def _get(self, url: str) -> str:
         """Fetch a URL. Raises SeaTemperatureError so the caller owns the log line."""
@@ -181,6 +226,7 @@ class SeaTemperatureAPI:
                     address.get("country") or "",
                     float(item["lat"]),
                     float(item["lon"]),
+                    item.get("type") in ("lake", "reservoir", "water"),
                 )
                 # A town is often listed twice, as a place and as a municipality.
                 if place.name and not any(
@@ -209,14 +255,129 @@ class SeaTemperatureAPI:
         )
         return (float(match[1]), float(match[2])) if match else None
 
-    async def find_sea_cell(
+    async def find_water(
+        self, latitude: float, longitude: float, is_lake: bool = False
+    ) -> dict[str, Any] | None:
+        """Return the entry data that says where to read the water at a place."""
+        failed: SeaTemperatureError | None = None
+
+        south, north, west, east = ALPLAKES_AREA
+        if south <= latitude <= north and west <= longitude <= east:
+            try:
+                if lake := await self._find_alpine_lake(latitude, longitude):
+                    return lake
+            except SeaTemperatureError as err:
+                # The place may be on a coast, which does not need Alplakes.
+                failed = err
+
+        cell = await self.find_sea_cell(
+            latitude, longitude, LAKE_SEARCH_RADIUS if is_lake else SEARCH_RADIUS
+        )
+        if cell is not None:
+            return {CONF_LATITUDE: cell[0], CONF_LONGITUDE: cell[1]}
+        if failed is not None:
+            raise failed
+        return await self._find_model_lake(latitude, longitude)
+
+    async def _find_alpine_lake(
         self, latitude: float, longitude: float
+    ) -> dict[str, Any] | None:
+        """Return the Alplakes lake a place is at.
+
+        The list has only the centre and the area of a lake. Lakes in the Alps are
+        long, so a shore can be four radii of a round lake of that area away.
+        """
+        nearest: tuple[float, dict[str, Any]] | None = None
+        try:
+            for lake in json.loads(await self._get(ALPLAKES_LIST_URL)):
+                if "1D" not in lake["filters"]:
+                    continue
+                kilometres = 111 * math.hypot(
+                    lake["latitude"] - latitude,
+                    (lake["longitude"] - longitude) * math.cos(math.radians(latitude)),
+                )
+                reach = 4 * math.sqrt(lake["area"] / math.pi) + 2
+                share = kilometres / reach
+                if share <= 1 and (nearest is None or share < nearest[0]):
+                    nearest = (share, lake)
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(f"Unexpected Alplakes list: {err}") from err
+
+        if nearest is None:
+            return None
+        lake = nearest[1]
+        return {
+            CONF_SOURCE: SOURCE_ALPLAKES,
+            CONF_LAKE: ALPLAKES_MODELS.get(lake["key"], lake["key"]),
+            CONF_LATITUDE: lake["latitude"],
+            CONF_LONGITUDE: lake["longitude"],
+        }
+
+    async def _find_model_lake(
+        self, latitude: float, longitude: float
+    ) -> dict[str, Any] | None:
+        """Return the nearest Open-Meteo point that behaves like a lake."""
+        points = [
+            (round(latitude + north, 4), round(longitude + east, 4))
+            for north in OPEN_METEO_STEPS
+            for east in OPEN_METEO_STEPS
+        ]
+        points.sort(key=lambda p: math.hypot(p[0] - latitude, p[1] - longitude))
+        for point, days in zip(points, await self._get_model_days(points), strict=True):
+            if (
+                days
+                and fmean(max(hours) - min(hours) for hours in days.values())
+                <= MAX_LAKE_SWING
+                and fmean(fmean(hours) for hours in days.values()) >= MIN_LAKE_MEAN
+            ):
+                return {
+                    CONF_SOURCE: SOURCE_OPEN_METEO,
+                    CONF_LATITUDE: point[0],
+                    CONF_LONGITUDE: point[1],
+                }
+        return None
+
+    async def _get_model_days(
+        self, points: list[tuple[float, float]]
+    ) -> list[dict[date, list[float]]]:
+        """Return the hourly surface temperatures of each point, by day until now."""
+        params = {
+            "latitude": ",".join(str(point[0]) for point in points),
+            "longitude": ",".join(str(point[1]) for point in points),
+            "hourly": "surface_temperature",
+            "models": "icon_seamless",
+            "past_days": CHART_DAYS - 1,
+            "forecast_days": 1,
+        }
+        text = await self._get(f"{OPEN_METEO_URL}?{urlencode(params)}")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")
+        result = []
+        try:
+            answers = json.loads(text)
+            # A single point comes without the list around it.
+            for answer in answers if isinstance(answers, list) else [answers]:
+                days: dict[date, list[float]] = {}
+                hourly = answer["hourly"]
+                for time, value in zip(
+                    hourly["time"], hourly["surface_temperature"], strict=True
+                ):
+                    if value is not None and time <= now:
+                        days.setdefault(date.fromisoformat(time[:10]), []).append(value)
+                result.append(days)
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from Open-Meteo: {err}", SITE_ERROR_RETRY_AFTER
+            ) from err
+        return result
+
+    async def find_sea_cell(
+        self, latitude: float, longitude: float, radius: float = SEARCH_RADIUS
     ) -> tuple[float, float] | None:
         """Return the centre of the nearest grid cell that has a sea temperature."""
 
         def around(value: float, limit: float) -> str:
-            low = max(-limit, min(limit, value - SEARCH_RADIUS))
-            high = max(-limit, min(limit, value + SEARCH_RADIUS))
+            low = max(-limit, min(limit, value - radius))
+            high = max(-limit, min(limit, value + radius))
             return f"({low}):({high})"
 
         def distance(reading: Reading) -> float:
@@ -238,38 +399,47 @@ class SeaTemperatureAPI:
         nearest = min(readings, key=distance)
         return nearest.latitude, nearest.longitude
 
-    async def get_temperatures(
-        self, latitude: float, longitude: float
-    ) -> dict[str, Any]:
-        """Fetch the readings of one grid cell."""
-        readings = await self._query(
-            DATASET_RECENT,
-            f"last-{CHART_DAYS - 1}:last",
-            f"({latitude})",
-            f"({longitude})",
-        )
-        if not readings:
+    async def get_temperatures(self, entry_data: Mapping[str, Any]) -> dict[str, Any]:
+        """Fetch the readings of the water an entry points at."""
+        latitude, longitude = entry_data[CONF_LATITUDE], entry_data[CONF_LONGITUDE]
+        source = entry_data.get(CONF_SOURCE)
+        if source == SOURCE_ALPLAKES:
+            by_day = await self._get_alplakes_days(
+                entry_data[CONF_LAKE],
+                datetime.now(UTC) - timedelta(days=CHART_DAYS - 1),
+                datetime.now(UTC),
+            )
+        elif source == SOURCE_OPEN_METEO:
+            (days,) = await self._get_model_days([(latitude, longitude)])
+            # Fresh water is never below 0 °C; the model then reports its ice.
+            by_day = {day: max(0.0, fmean(hours)) for day, hours in days.items()}
+        else:
+            readings = await self._query(
+                DATASET_RECENT,
+                f"last-{CHART_DAYS - 1}:last",
+                f"({latitude})",
+                f"({longitude})",
+            )
+            by_day = {reading.day: reading.celsius for reading in readings}
+        if not by_day:
             return {}
 
-        by_day = {reading.day: reading.celsius for reading in readings}
-        latest = readings[-1].day
+        by_day = {day: round(value, 2) for day, value in by_day.items()}
+        latest = max(by_day)
         sst: dict[str, Any] = {"today": by_day[latest]}
-        for key, days in (("yesterday", 1), ("last_week", 7)):
-            value = by_day.get(latest - timedelta(days=days))
+        for key, ago in (("yesterday", 1), ("last_week", 7)):
+            value = by_day.get(latest - timedelta(days=ago))
             if value is not None:
                 sst[key] = value
 
-        if self._averages is None or self._averages[0] != latest:
-            try:
-                average = await self._get_averages(latest, latitude, longitude)
-            except SeaTemperatureError as err:
-                # The reading itself is fine; the next refresh asks again.
-                _LOGGER.debug("No 10-year average: %s", err)
-                self._averages = None
-            else:
-                self._averages = (latest, average)
-        if self._averages and self._averages[1]:
-            sst["average"] = self._averages[1]
+        if source == SOURCE_ALPLAKES:
+            average = self.alplakes_average(latest)
+        elif source == SOURCE_OPEN_METEO:
+            average = {}  # It does not go back ten years.
+        else:
+            average = await self._get_noaa_average(latest, latitude, longitude)
+        if average:
+            sst["average"] = average
 
         return {
             "date": latest.isoformat(),
@@ -282,10 +452,75 @@ class SeaTemperatureAPI:
             },
         }
 
-    async def _get_averages(
+    async def _get_alplakes_days(
+        self, lake: str, start: datetime, end: datetime
+    ) -> dict[date, float]:
+        """Return the daily means of a lake at 1 m depth."""
+        text = await self._get(
+            f"{ALPLAKES_POINT_URL}/{lake}/{start:%Y%m%d}0000/{end:%Y%m%d%H%M}/1"
+            "?resample=daily"
+        )
+        try:
+            answer = json.loads(text)
+            return {
+                date.fromisoformat(time[:10]): float(value)
+                for time, value in zip(
+                    answer["time"], answer["variables"]["T"]["data"], strict=True
+                )
+                if value is not None
+            }
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from Alplakes: {err}", SITE_ERROR_RETRY_AFTER
+            ) from err
+
+    async def load_alplakes_history(self, lake: str, day: date) -> None:
+        """Load this calendar day and the 29 after it for each of the last 10 years.
+
+        Alplakes limits how often it is asked, so all lakes share one queue with
+        pauses. What was loaded before an error is kept for the next try.
+        """
+        queue = self.hass.data.setdefault(DOMAIN, {}).setdefault(
+            "alplakes_queue", asyncio.Lock()
+        )
+        for years in range(1, AVERAGE_YEARS + 1):
+            past = _years_before(day, years)
+            if past in self._lake_history:
+                continue
+            start = datetime.combine(past, datetime.min.time())
+            async with queue:
+                self._lake_history |= await self._get_alplakes_days(
+                    lake, start, start + timedelta(days=29, hours=23)
+                )
+                await asyncio.sleep(ALPLAKES_PAUSE)
+
+    def alplakes_average(self, day: date) -> dict[str, float]:
+        """Return the 10-year average of a day, or nothing while years are missing."""
+        values = [
+            self._lake_history[past]
+            for years in range(1, AVERAGE_YEARS + 1)
+            if (past := _years_before(day, years)) in self._lake_history
+        ]
+        return _average(values) if len(values) == AVERAGE_YEARS else {}
+
+    async def _get_noaa_average(
         self, day: date, latitude: float, longitude: float
     ) -> dict[str, float]:
-        """Return low, high and mean of this calendar day over the last 10 years.
+        """Return the 10-year average, asking once per day of readings."""
+        if self._averages is None or self._averages[0] != day:
+            try:
+                values = await self._get_noaa_history(day, latitude, longitude)
+            except SeaTemperatureError as err:
+                # The reading itself is fine; the next refresh asks again.
+                _LOGGER.debug("No 10-year average: %s", err)
+                return {}
+            self._averages = (day, _average(values))
+        return self._averages[1]
+
+    async def _get_noaa_history(
+        self, day: date, latitude: float, longitude: float
+    ) -> list[float]:
+        """Return this calendar day in the last 10 years.
 
         Every 365th entry is read, as the whole series takes the server minutes.
         The dataset has missing days, which shift all entries after them, so the
@@ -309,10 +544,4 @@ class SeaTemperatureAPI:
             # A year without a usable reading is skipped.
             targets = targets[matched or 1 :]
 
-        if not values:
-            return {}
-        return {
-            "min": min(values),
-            "max": max(values),
-            "avg": sum(values) / len(values),
-        }
+        return values
