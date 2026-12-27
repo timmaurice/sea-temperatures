@@ -1,6 +1,9 @@
 {
   "domain": "seatemperatures",
   "name": "Sea Temperatures",
+  "after_dependencies": [
+    "lovelace"
+  ],
   "categories": [
     "weather_alerts"
   ],

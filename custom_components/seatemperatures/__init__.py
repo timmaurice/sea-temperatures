@@ -78,7 +78,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     )
     new_url = f"{CARD_URL_PREFIX}{CARD_FILENAME}?v={version}"
 
-    async def _async_register_lovelace_resource(event=None):
+    async def _async_register_lovelace_resource():
         _LOGGER.debug("Attempting to register lovelace resource")
         if "lovelace" not in hass.data:
             _LOGGER.warning("Lovelace not found in hass.data")
@@ -104,15 +104,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         except Exception as e:  # noqa: BLE001 - resource registration must never break setup
             _LOGGER.warning("Failed to register lovelace resource: %s", e)
 
-    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-    from homeassistant.core import CoreState
-
-    if hass.state == CoreState.running:
-        hass.async_create_task(_async_register_lovelace_resource())
-    else:
-        hass.bus.async_listen_once(
-            EVENT_HOMEASSISTANT_STARTED, _async_register_lovelace_resource
-        )
+    # Before the sensors exist, not once Home Assistant has started: that can take
+    # minutes, in which the previous card would show new sensors in its own way.
+    await _async_register_lovelace_resource()
 
     return True
 

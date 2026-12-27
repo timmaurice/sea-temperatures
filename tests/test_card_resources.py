@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
+from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.setup import async_setup_component
 
 from custom_components.seatemperatures import (
     CARD_FILENAME,
     CARD_URL_PREFIX,
     _async_reconcile_card_resource,
 )
+from custom_components.seatemperatures.const import DOMAIN
 
 NEW_URL = f"{CARD_URL_PREFIX}{CARD_FILENAME}?v=3.3.0"
 OLD_URL = f"{CARD_URL_PREFIX}{CARD_FILENAME}?v=3.2.0"
@@ -129,6 +134,23 @@ async def test_leaves_unrelated_resources_alone() -> None:
     assert other["url"] in urls
     assert NEW_URL in urls
     assert len(urls) == 2
+
+
+async def test_switches_to_the_new_card_before_home_assistant_has_started(
+    hass: HomeAssistant,
+) -> None:
+    """The previous card showed waves as temperatures until a slow start was over."""
+    resources = FakeResources([{"id": "own", "res_type": "module", "url": OLD_URL}])
+    hass.data["lovelace"] = SimpleNamespace(
+        resource_mode="storage", resources=resources
+    )
+    hass.set_state(CoreState.starting)
+
+    assert await async_setup_component(hass, DOMAIN, {})
+
+    (own,) = resources.async_items()
+    assert own["id"] == "own"
+    assert own["url"] != OLD_URL
 
 
 class UnloadableResources(FakeResources):
