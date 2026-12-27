@@ -24,9 +24,8 @@
     "error": {
       "search_failed": "La ricerca dei luoghi non ha risposto. Riprova più tardi.",
       "not_found": "Nessun luogo trovato. Controlla l'ortografia o prova con una località vicina.",
-      "cannot_connect": "Impossibile connettersi a NOAA. Riprova più tardi.",
-      "no_sea": "Non c'è una temperatura dell'acqua per questo luogo. I laghi piccoli fuori dalle Alpi non sono coperti.",
-      "frozen": "Il ghiaccio o la neve nascondono questo lago al momento. Riprova quando farà più caldo.",
+      "cannot_connect": "Il servizio delle temperature non ha risposto. Riprova più tardi.",
+      "no_sea": "Non c'è una temperatura dell'acqua per questo luogo. Non tutti i laghi sono coperti.",
       "unknown": "Errore imprevisto."
     },
     "abort": {

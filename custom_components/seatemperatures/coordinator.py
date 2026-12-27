@@ -25,13 +25,14 @@ from .api import (
 from .const import (
     CONF_AREA,
     CONF_COUNTRY,
-    CONF_LAKE,
     CONF_PATH,
     CONF_PLACE,
     CONF_SCAN_INTERVAL_HOURS,
+    CONF_SOURCE,
     DEFAULT_SCAN_INTERVAL_HOURS,
     MAX_SCAN_INTERVAL_HOURS,
     MIN_SCAN_INTERVAL_HOURS,
+    SOURCE_OPEN_METEO,
 )
 
 # The package logger, not this module's: the coordinator logged through it while
@@ -41,6 +42,12 @@ _LOGGER = logging.getLogger(__package__)
 
 # Search results of the same name within this distance are the same place.
 SAME_PLACE_KM = 100
+
+# A sea has to be this close when only the name of a place is known: within about
+# one grid cell.
+NAMED_SEA_KM = 20
+# The former site was never asked about version 1 entries: most are coasts.
+UNASKED_SEA_KM = 30
 
 # The coordinator is the only per-entry state, so it lives on the entry itself.
 type SeaTemperatureConfigEntry = ConfigEntry[SeaTemperatureCoordinator]
@@ -104,12 +111,11 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             f"No water temperature was found for {self._place_name}. "
             "Remove the entry and add the place again"
         )
+        path = data.get(CONF_PATH)
         unreachable: SeaTemperatureError | None = None
         coordinates = None
         try:
-            coordinates = await self._api.get_legacy_coordinates(
-                data.get(CONF_PATH, "")
-            )
+            coordinates = await self._api.get_legacy_coordinates(path or "")
         except SeaTemperatureError as err:
             # It may be gone for good, so the name has to do.
             unreachable = err
@@ -122,17 +128,25 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 water = await self._api.find_water(
                     place.latitude,
                     place.longitude,
-                    place.is_lake,
+                    place.lake,
                     # The successor of the former site knows its coasts, not its
-                    # lakes. What it does not know must not become a coast.
-                    coast=unreachable is not None,
+                    # lakes. What it was asked for and does not know must not
+                    # become a coast.
+                    coast=unreachable is not None or not path,
                 )
-                if water and is_far_sea(place.latitude, place.longitude, water):
+                # Nobody is there to confirm it, so it has to be close.
+                if water and is_far_sea(
+                    place.latitude,
+                    place.longitude,
+                    water,
+                    NAMED_SEA_KM if unreachable else UNASKED_SEA_KM,
+                ):
                     water = None
             if water is None and unreachable is not None:
+                # The search did answer, so asking again soon would not help.
                 raise SeaTemperatureError(
-                    f"{unreachable}. {advice} if this does not go away.",
-                    unreachable.retry_after,
+                    f"{advice} if this does not go away. ({unreachable})",
+                    SITE_ERROR_RETRY_AFTER,
                 )
         if water is None:
             raise ConfigEntryError(f"{advice}.")
@@ -194,27 +208,30 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 retry_after=SITE_ERROR_RETRY_AFTER if in_setup else None,
             )
 
-        lake = self.config_entry.data.get(CONF_LAKE)
-        if lake and "average" not in data["sst"]:
-            # In the background: with its pauses it would hold up the setup.
+        if (
+            "average" not in data["sst"]
+            and self.config_entry.data.get(CONF_SOURCE) != SOURCE_OPEN_METEO
+        ):
+            # In the background: it waits for its turn, which would hold up the setup.
             self.config_entry.async_create_background_task(
                 self.hass,
-                self._async_add_lake_average(lake, date.fromisoformat(data["date"])),
+                self._async_add_average(date.fromisoformat(data["date"])),
                 f"{self.name} average",
             )
 
         return data
 
-    async def _async_add_lake_average(self, lake: str, day: date) -> None:
-        """Load the history of a lake and add its average to the current data."""
+    async def _async_add_average(self, day: date) -> None:
+        """Load the history of the place and add its average to the current data."""
+        source = self.config_entry.data
         try:
-            await self._api.load_alplakes_history(lake, day)
+            await self._api.load_history(source, day)
         except SeaTemperatureError as err:
             # The next refresh goes on where this one stopped.
             _LOGGER.debug("No 10-year average yet: %s", err)
             return
 
-        average = self._api.alplakes_average(day)
+        average = self._api.average(source, day)
         if average and self.data and self.data["date"] == day.isoformat():
             self.data = {
                 **self.data,

@@ -24,9 +24,8 @@
     "error": {
       "search_failed": "The place search did not answer. Please try again later.",
       "not_found": "No place found. Check the spelling or try a nearby town.",
-      "cannot_connect": "Failed to connect to NOAA. Please try again later.",
-      "no_sea": "There is no water temperature for this place. Small lakes outside the Alps are not covered.",
-      "frozen": "Ice or snow hides this lake at the moment. Try again when it is warmer.",
+      "cannot_connect": "The temperature service did not answer. Please try again later.",
+      "no_sea": "There is no water temperature for this place. Not every lake is covered.",
       "unknown": "Unexpected error."
     },
     "abort": {

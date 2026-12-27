@@ -33,15 +33,17 @@ DATASET_HISTORY = "ncdcOisst21Agg_LonPM180"
 NOAA_INFO_URL = "https://www.ncei.noaa.gov/products/optimum-interpolation-sst"
 
 # Alplakes (Eawag) simulates lakes in and around the Alps.
-ALPLAKES_LIST_URL = (
+# The outline of every lake it simulates.
+ALPLAKES_OUTLINES_URL = (
     "https://alplakes-eawag.s3.eu-central-1.amazonaws.com"
-    "/static/website/metadata/master/list.json"
+    "/static/website/metadata/master/lakes.geojson"
 )
 ALPLAKES_POINT_URL = "https://alplakes-api.eawag.ch/simulations/1d/point/simstrat"
 
 # Open-Meteo serves the DWD ICON weather model, which has a lake model for every
 # lake that fills a grid cell. There the surface temperature is that of the water.
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
 
 # The licences of Alplakes and Open-Meteo ask for the credit.
 ATTRIBUTIONS = {

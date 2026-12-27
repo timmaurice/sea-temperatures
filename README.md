@@ -70,13 +70,15 @@ the nearest cell with a sea temperature, up to about 100 km away, so the water
 right at the beach can be warmer or colder. NOAA publishes one reading a day,
 about two days later; the `date` attribute tells which day it is for.
 
-**Lakes** use two other sources, whose values are calculated, not measured:
+**Lakes** mostly use two other sources, whose values are calculated, not measured:
 
 - Lakes in and around the Alps: [Alplakes](https://www.alplakes.eawag.ch) by Eawag (CC BY 4.0), about 125 lakes. One value for the whole lake at 1 m depth, so the water at the shore can be several degrees warmer in spring.
-- Other large lakes: the DWD ICON weather model by [Open-Meteo](https://open-meteo.com) (CC BY 4.0), without a 10-year average. Lakes too small for the model's grid cannot be added, and lakes close to freezing only once they are warmer.
+- Other large lakes: the DWD ICON weather model by [Open-Meteo](https://open-meteo.com) (CC BY 4.0), without a 10-year average. Values can be a few degrees off. Many lakes are missing from the model, and lakes above 2,000 m are left out because it is too inaccurate there.
+
+The largest lakes, such as the Great Lakes, have values from NOAA. The 10-year average is loaded in the background and can take some minutes to appear, longer with many places.
 
 In the search results, lakes are marked with 💧. If the nearest sea is more than
-30 km from the place, you are asked first, as it may be at a lake or river that
+25 km from the place, you are asked first, as it may be at a lake or river that
 has no temperature of its own.
 
 Places added before version 4.0 keep their sensor and history. They are moved to

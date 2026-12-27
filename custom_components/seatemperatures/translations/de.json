@@ -24,9 +24,8 @@
     "error": {
       "search_failed": "Die Ortssuche hat nicht geantwortet. Bitte versuchen Sie es später erneut.",
       "not_found": "Kein Ort gefunden. Prüfen Sie die Schreibweise oder versuchen Sie es mit einem Ort in der Nähe.",
-      "cannot_connect": "Verbindung zu NOAA fehlgeschlagen. Bitte versuchen Sie es später erneut.",
-      "no_sea": "Für diesen Ort gibt es keine Wassertemperatur. Kleine Seen außerhalb der Alpen sind nicht abgedeckt.",
-      "frozen": "Dieser See ist zurzeit wegen Eis oder Schnee nicht erkennbar. Versuchen Sie es erneut, wenn es wärmer ist.",
+      "cannot_connect": "Der Temperaturdienst hat nicht geantwortet. Bitte versuchen Sie es später erneut.",
+      "no_sea": "Für diesen Ort gibt es keine Wassertemperatur. Nicht jeder See ist abgedeckt.",
       "unknown": "Unerwarteter Fehler."
     },
     "abort": {

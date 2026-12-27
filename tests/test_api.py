@@ -12,16 +12,18 @@ from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry
-from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 from custom_components.seatemperatures.api import (
-    FrozenLakeError,
     SeaTemperatureAPI,
     SeaTemperatureError,
     _years_before,
 )
 from custom_components.seatemperatures.const import (
-    ALPLAKES_LIST_URL,
+    ALPLAKES_OUTLINES_URL,
     ALPLAKES_POINT_URL,
     CONF_AREA,
     CONF_COUNTRY,
@@ -34,6 +36,7 @@ from custom_components.seatemperatures.const import (
     DATASET_RECENT,
     DOMAIN,
     LEGACY_BASE_URL,
+    OPEN_METEO_ELEVATION_URL,
     OPEN_METEO_URL,
     SEARCH_URL,
     SOURCE_ALPLAKES,
@@ -47,9 +50,10 @@ PATH = "/europe/germany/island-of-sylt/"
 LEGACY_PAGE = '{"@type":"GeoCoordinates","latitude":54.9085342,"longitude":8.3098216}'
 LATEST = date(2026, 12, 25)
 CELL = {CONF_LATITUDE: 54.875, CONF_LONGITUDE: 8.375}
-LAKE_LIST = re.compile(re.escape(ALPLAKES_LIST_URL))
+OUTLINES = re.compile(re.escape(ALPLAKES_OUTLINES_URL))
 LAKE_POINT = re.compile(re.escape(ALPLAKES_POINT_URL))
 MODEL = re.compile(re.escape(OPEN_METEO_URL))
+ELEVATION = re.compile(re.escape(OPEN_METEO_ELEVATION_URL))
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +107,11 @@ def _found(name: str, lat: str, lon: str, state: str = "Schleswig-Holstein") -> 
         "name": name,
         "lat": lat,
         "lon": lon,
+        "category": "boundary",
+        "type": "administrative",
+        "addresstype": "town",
         "address": {"state": state, "country": "Germany"},
+        "boundingbox": ["54.0", "55.0", "8.0", "9.0"],
     }
 
 
@@ -168,12 +176,18 @@ async def test_averages_start_over_after_a_gap_in_the_dataset(
     )
     api = SeaTemperatureAPI(hass)
 
-    average = (await api.get_temperatures(CELL))["sst"]["average"]
+    assert "average" not in (await api.get_temperatures(CELL))["sst"]
+    await api.load_history(CELL, LATEST)
 
-    assert average == {"min": 2.0, "max": 8.0, "avg": pytest.approx(5.0)}
+    assert api.average(CELL, LATEST) == {
+        "min": 2.0,
+        "max": 8.0,
+        "avg": pytest.approx(5.0),
+    }
 
     # The averages belong to a day, so a refresh on the same day reuses them.
-    await api.get_temperatures(CELL)
+    assert (await api.get_temperatures(CELL))["sst"]["average"]["min"] == 2.0
+    await api.load_history(CELL, LATEST)
     assert len(_urls(aioclient_mock, HISTORY)) == 2
     assert len(_urls(aioclient_mock, RECENT)) == 2
 
@@ -181,27 +195,14 @@ async def test_averages_start_over_after_a_gap_in_the_dataset(
 async def test_averages_of_a_leap_day(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    aioclient_mock.get(RECENT, json=_table((date(2028, 2, 29), 54.875, 8.375, 3.0)))
     aioclient_mock.get(HISTORY, json=_table())
 
-    await SeaTemperatureAPI(hass).get_temperatures(CELL)
+    await SeaTemperatureAPI(hass).load_history(CELL, date(2028, 2, 29))
 
     # Years without an answer are skipped one by one instead of asked forever.
     urls = _urls(aioclient_mock, HISTORY)
     assert len(urls) == 10
     assert "2018-02-28" in urls[0]
-
-
-async def test_a_failing_average_does_not_cost_the_reading(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
-) -> None:
-    aioclient_mock.get(RECENT, json=_month())
-    aioclient_mock.get(HISTORY, status=503)
-
-    data = await SeaTemperatureAPI(hass).get_temperatures(CELL)
-
-    assert data["sst"]["today"] == 4.0
-    assert "average" not in data["sst"]
 
 
 async def test_a_login_page_is_a_failed_fetch(
@@ -245,33 +246,30 @@ async def test_the_search_stays_on_the_map(
 # --- lakes ---------------------------------------------------------------
 
 
-def _model(points: int, swing: float = 0.4, mean: float = 6.0, calm: int = 0) -> list:
-    """An Open-Meteo answer: land with this swing, but water at the point ``calm``."""
+def _model(
+    points: int = 25,
+    water: tuple[int, ...] = (),
+    mean: float = 6.0,
+    position: tuple[float, float] = (0.0, 0.0),
+) -> list:
+    """An Open-Meteo answer: land, but water at the given points."""
     start = datetime.now(UTC).replace(hour=0, minute=0) - timedelta(days=29)
     hours = [f"{start + timedelta(hours=h):%Y-%m-%dT%H:00}" for h in range(30 * 24)]
-
-    def values(change: float) -> list[float]:
-        return [mean + (change / 2 if h % 24 < 12 else -change / 2) for h in range(720)]
-
+    calm = [mean] * 720
     return [
         {
+            "latitude": position[0],
+            "longitude": position[1],
             "hourly": {
                 "time": hours,
-                "surface_temperature": values(0.4 if calm and i == calm else swing),
-            }
+                "surface_temperature": calm,
+                # As steady as a lake, like snow or a Norwegian winter, but the
+                # soil below is a little warmer.
+                "soil_temperature_54cm": calm if i in water else [mean + 0.4] * 720,
+            },
         }
         for i in range(points)
     ]
-
-
-def _lake(key: str, area: float, lat: float, lon: float, *filters: str) -> dict:
-    return {
-        "key": key,
-        "area": area,
-        "latitude": lat,
-        "longitude": lon,
-        "filters": list(filters or ("1D", "satellite")),
-    }
 
 
 def _lake_answer(first: date, values: list[float]) -> dict:
@@ -279,14 +277,24 @@ def _lake_answer(first: date, values: list[float]) -> dict:
     return {"time": times, "variables": {"T": {"data": values}}}
 
 
-LAKES = [
-    _lake("constance", 473, 47.629, 9.374),
-    _lake("como", 146, 46.022, 9.266),
-    _lake("lugano", 48.7, 45.99, 8.97),
-    _lake("pond", 0.1, 47.55, 9.69, "satellite"),
-    _lake("garda", 370, 45.58, 10.63),
-    _lake("ledro", 2.2, 45.876, 10.752, "satellite"),
-]
+def _square(key: str, south: float, north: float, west: float, east: float) -> dict:
+    ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+    return {
+        "properties": {"key": key},
+        "geometry": {"type": "Polygon", "coordinates": [ring]},
+    }
+
+
+LAKES = {
+    "features": [
+        _square("constance", 47.5, 47.8, 8.9, 9.7),
+        _square("como", 45.82, 46.17, 9.07, 9.39),
+        _square("maggiore", 45.72, 46.18, 8.48, 8.7),
+        _square("lugano", 45.9, 46.03, 8.9, 9.05),
+        _square("garda", 45.44, 45.88, 10.52, 10.7),
+    ]
+}
+NO_LAKES = {"features": [_square("far", 48.9, 48.95, 16.0, 16.1)]}
 COMO = {CONF_SOURCE: SOURCE_ALPLAKES, CONF_LAKE: "como"} | {
     CONF_LATITUDE: 46.022,
     CONF_LONGITUDE: 9.266,
@@ -294,59 +302,171 @@ COMO = {CONF_SOURCE: SOURCE_ALPLAKES, CONF_LAKE: "como"} | {
 
 
 @pytest.mark.parametrize(
-    ("place", "lake"),
+    ("place", "extent", "lake"),
     [
-        ((47.55, 9.69), "upperconstance"),  # Lindau, 25 km from the centre
-        ((45.81, 9.08), "como"),  # the town of Como, at the far end
-        ((46.0, 8.95), "upperlugano"),  # the smaller lake wins at its own shore
+        ((47.55, 9.69), None, "upperconstance"),  # Lindau, on an island in it
+        ((45.81, 9.085), None, "como"),  # the town of Como, 1 km from the shore
+        ((46.0, 9.26), (45.82, 46.17, 9.07, 9.39), "como"),  # the lake itself
+        ((45.82, 8.825), None, None),  # Varese, 10 km from Lake Maggiore
+        ((45.735, 10.475), None, None),  # Idro, 3.5 km from this Lake Garda
+        ((46.0, 8.89), (45.99, 46.01, 8.88, 8.891), None),  # a pond beside Lugano
     ],
 )
-async def test_an_alpine_lake_is_found_from_its_shore(
+async def test_an_alpine_lake_is_found_by_its_shore(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
     place: tuple[float, float],
-    lake: str,
+    extent: tuple[float, float, float, float] | None,
+    lake: str | None,
 ) -> None:
-    aioclient_mock.get(LAKE_LIST, json=LAKES)
-
-    water = await SeaTemperatureAPI(hass).find_water(*place)
-
-    assert water[CONF_SOURCE] == SOURCE_ALPLAKES
-    assert water[CONF_LAKE] == lake
-
-
-@pytest.mark.parametrize("is_lake", [True, False])
-async def test_a_lake_without_a_simulation_does_not_get_the_next_one(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, is_lake: bool
-) -> None:
-    """Lake Ledro lies 600 m above Lake Garda, and so does the village at it."""
-    aioclient_mock.get(LAKE_LIST, json=LAKES)
+    aioclient_mock.get(OUTLINES, json=LAKES)
     aioclient_mock.get(RECENT, json=LAND)
-    aioclient_mock.get(MODEL, json=_model(25, swing=8))
+    aioclient_mock.get(MODEL, json=_model())
 
-    assert await SeaTemperatureAPI(hass).find_water(45.87, 10.77, is_lake) is None
+    water = await SeaTemperatureAPI(hass).find_water(*place, extent)
+
+    assert (water and water[CONF_LAKE]) == lake
 
 
 async def test_a_place_at_a_lake_does_not_get_a_far_sea_while_alplakes_is_down(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
     """Velden would be tied to the Adriatic, 110 km away, for good."""
-    aioclient_mock.get(LAKE_LIST, status=503)
+    aioclient_mock.get(OUTLINES, status=503)
     aioclient_mock.get(RECENT, json=_table((LATEST, 45.625, 13.625, 11.0)))
 
     with pytest.raises(SeaTemperatureError):
         await SeaTemperatureAPI(hass).find_water(46.613, 14.04)
 
 
-@pytest.mark.parametrize("mean", [0.0, -1.5])
-async def test_a_frozen_lake_is_not_called_unknown(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mean: float
+async def test_a_coast_near_the_alps_does_not_need_alplakes(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(OUTLINES, status=503)
+    aioclient_mock.get(RECENT, json=_table((LATEST, 45.375, 12.375, 8.63)))
+
+    water = await SeaTemperatureAPI(hass).find_water(45.43, 12.33)
+
+    assert water == {CONF_LATITUDE: 45.375, CONF_LONGITUDE: 12.375}
+
+
+async def test_a_small_lake_does_not_get_noaa_s_copy_of_the_sea(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """NOAA has a value over Lake Skadar, but it is that of the Adriatic."""
+    aioclient_mock.get(MODEL, json=_model())
+
+    skadar = (42.03, 42.31, 19.03, 19.43)
+    assert await SeaTemperatureAPI(hass).find_water(42.17, 19.31, skadar) is None
+    assert not _urls(aioclient_mock, RECENT)
+
+
+async def test_a_very_large_lake_gets_its_own_noaa_cell(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, json=_table((LATEST, 43.875, -87.125, 5.68)))
+
+    michigan = (41.6, 46.1, -88.1, -84.7)
+    water = await SeaTemperatureAPI(hass).find_water(43.9, -87.1, michigan)
+
+    assert water == {CONF_LATITUDE: 43.875, CONF_LONGITUDE: -87.125}
+    # One cell: a range of any size would include the ones around it.
+    assert _urls(aioclient_mock, RECENT)[0].endswith("%5B(43.9)%5D%5B(-87.1)%5D")
+
+
+async def test_a_lake_only_gets_water_inside_it(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The cell for a point in Lago di Varano may lie in the open sea beside it."""
+    varano = (41.84, 41.91, 15.67, 15.8)
+    aioclient_mock.get(ELEVATION, json={"elevation": [0.0]})
+    api = SeaTemperatureAPI(hass)
+
+    everywhere = tuple(range(25))
+    aioclient_mock.get(MODEL, json=_model(water=everywhere, position=(41.98, 15.74)))
+    assert await api.find_water(41.88, 15.74, varano) is None
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(ELEVATION, json={"elevation": [0.0]})
+    aioclient_mock.get(MODEL, json=_model(water=everywhere, position=(41.88, 15.74)))
+    water = await api.find_water(41.88, 15.74, varano)
+    assert water[CONF_SOURCE] == SOURCE_OPEN_METEO
+    assert varano[0] < water[CONF_LATITUDE] < varano[1]
+    assert varano[2] < water[CONF_LONGITUDE] < varano[3]
+
+
+async def test_calm_land_is_not_water(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Flåm in winter: the ground hardly changes over a day either."""
+    aioclient_mock.get(RECENT, json=LAND)
+    aioclient_mock.get(MODEL, json=_model(mean=4.6))
+
+    assert await SeaTemperatureAPI(hass).find_water(60.86, 7.11) is None
+
+
+async def test_the_model_does_not_correct_water_for_its_height(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
     aioclient_mock.get(RECENT, json=LAND)
-    aioclient_mock.get(MODEL, json=_model(25, mean=mean))
+    aioclient_mock.get(MODEL, json=_model(water=(3,), mean=27.0))
+    aioclient_mock.get(ELEVATION, json={"elevation": [1133.0]})
+    api = SeaTemperatureAPI(hass)
 
-    with pytest.raises(FrozenLakeError):
-        await SeaTemperatureAPI(hass).find_water(61.3, 28.2, True)
+    assert (await api.find_water(-0.1, 34.75))[CONF_SOURCE] == SOURCE_OPEN_METEO
+    assert "elevation=nan,nan" in _urls(aioclient_mock, MODEL)[0]
+
+    # Titicaca: several degrees off at that height.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, json=LAND)
+    aioclient_mock.get(MODEL, json=_model(water=(3,), mean=19.5))
+    aioclient_mock.get(ELEVATION, json={"elevation": [3812.0]})
+    assert await api.find_water(-15.84, -70.03) is None
+
+
+async def test_water_at_the_place_beats_a_far_sea(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Lelystad lies at the IJsselmeer, 50 km from the North Sea."""
+    aioclient_mock.get(OUTLINES, json=NO_LAKES)
+    aioclient_mock.get(RECENT, json=_table((LATEST, 52.875, 4.625, 8.0)))
+    aioclient_mock.get(MODEL, json=_model(water=(3,)))
+    aioclient_mock.get(ELEVATION, json={"elevation": [0.0]})
+
+    water = await SeaTemperatureAPI(hass).find_water(52.52, 5.47)
+
+    assert water[CONF_SOURCE] == SOURCE_OPEN_METEO
+
+
+async def test_noaa_is_not_asked_for_everything_at_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Twenty places after a restart got refused with 429."""
+    running = {RECENT: 0, HISTORY: 0}
+    most = dict(running)
+
+    def answer(pattern: re.Pattern, body: dict):
+        async def respond(method, url, data):
+            running[pattern] += 1
+            most[pattern] = max(most[pattern], running[pattern])
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            running[pattern] -= 1
+            return AiohttpClientMockResponse(method, url, json=body)
+
+        return respond
+
+    aioclient_mock.get(RECENT, side_effect=answer(RECENT, _month()))
+    aioclient_mock.get(HISTORY, side_effect=answer(HISTORY, _table()))
+
+    async def place() -> None:
+        api = SeaTemperatureAPI(hass)
+        await api.get_temperatures(CELL)
+        await api.load_history(CELL, LATEST)
+
+    await asyncio.gather(*(place() for _ in range(20)))
+
+    assert most == {RECENT: 2, HISTORY: 1}
 
 
 async def test_searches_wait_for_each_other(
@@ -376,6 +496,7 @@ async def test_years_before_the_simulation_are_asked_for_once(
 ) -> None:
     """Lago di Caldonazzo only goes back to 2021."""
     day = date(2026, 12, 27)
+    lake = {CONF_SOURCE: SOURCE_ALPLAKES, CONF_LAKE: "caldonazzo"}
     for years in range(1, 11):
         past = _years_before(day, years)
         url = re.compile(rf"/caldonazzo/{past:%Y%m%d}0000/")
@@ -386,59 +507,21 @@ async def test_years_before_the_simulation_are_asked_for_once(
     api = SeaTemperatureAPI(hass)
 
     with patch("custom_components.seatemperatures.api.ALPLAKES_PAUSE", 0):
-        await api.load_alplakes_history("caldonazzo", day)
-        assert api.alplakes_average(day) == {"min": 1.0, "max": 5.0, "avg": 3.0}
-        await api.load_alplakes_history("caldonazzo", day + timedelta(days=2))
+        await api.load_history(lake, day)
+        assert api.average(lake, day) == {"min": 1.0, "max": 5.0, "avg": 3.0}
+        await api.load_history(lake, day + timedelta(days=2))
 
     assert len(_urls(aioclient_mock, LAKE_POINT)) == 10
-
-
-async def test_a_coast_near_the_alps_does_not_need_alplakes(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
-) -> None:
-    aioclient_mock.get(LAKE_LIST, status=503)
-    aioclient_mock.get(RECENT, json=_table((LATEST, 45.375, 12.375, 8.63)))
-
-    water = await SeaTemperatureAPI(hass).find_water(45.43, 12.33)
-
-    assert water == {CONF_LATITUDE: 45.375, CONF_LONGITUDE: 12.375}
 
 
 async def test_a_lake_waits_for_alplakes_instead_of_being_refused(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    aioclient_mock.get(LAKE_LIST, status=503)
+    aioclient_mock.get(OUTLINES, status=503)
     aioclient_mock.get(RECENT, json=LAND)
 
     with pytest.raises(SeaTemperatureError):
         await SeaTemperatureAPI(hass).find_water(47.55, 9.69)
-
-
-async def test_a_lake_near_a_coast_does_not_get_the_sea(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
-) -> None:
-    """The Baltic is within the radius a town on the coast may use."""
-    aioclient_mock.get(RECENT, json=LAND)
-    aioclient_mock.get(MODEL, json=_model(25, swing=8, calm=1))
-
-    water = await SeaTemperatureAPI(hass).find_water(53.42, 12.7, is_lake=True)
-
-    (url,) = _urls(aioclient_mock, RECENT)
-    # One cell: a range of any size would include the ones around it.
-    assert url.endswith("%5B(53.42)%5D%5B(12.7)%5D")
-    # The second nearest point is the first that behaves like water.
-    assert water[CONF_SOURCE] == SOURCE_OPEN_METEO
-    assert (water[CONF_LATITUDE], water[CONF_LONGITUDE]) == (53.47, 12.7)
-
-
-@pytest.mark.parametrize("model", [{"swing": 8}, {"mean": -5.9}])
-async def test_land_and_impossible_lakes_are_refused(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, model: dict
-) -> None:
-    aioclient_mock.get(RECENT, json=LAND)
-    aioclient_mock.get(MODEL, json=_model(25, **model))
-
-    assert await SeaTemperatureAPI(hass).find_water(-15.8, -69.4, True) is None
 
 
 async def test_an_alpine_lake_gets_its_average_in_the_background(
@@ -504,14 +587,14 @@ async def test_readings_of_a_lake_from_the_weather_model(
     """Without a 10-year average, and never below freezing."""
     data = {CONF_SOURCE: SOURCE_OPEN_METEO, CONF_LATITUDE: 46.8, CONF_LONGITUDE: 17.7}
     # A single point comes without the list around it.
-    aioclient_mock.get(MODEL, json=_model(1)[0])
+    aioclient_mock.get(MODEL, json=_model(1, water=(0,))[0])
     readings = await SeaTemperatureAPI(hass).get_temperatures(data)
     assert readings["date"] == datetime.now(UTC).date().isoformat()
     assert readings["sst"]["last_week"] == 6.0
     assert "average" not in readings["sst"]
 
     aioclient_mock.clear_requests()
-    aioclient_mock.get(MODEL, json=_model(1, mean=-4.0)[0])
+    aioclient_mock.get(MODEL, json=_model(1, water=(0,), mean=-4.0)[0])
     readings = await SeaTemperatureAPI(hass).get_temperatures(data)
     assert readings["sst"]["today"] == 0.0
 
@@ -523,7 +606,7 @@ async def test_an_older_lake_entry_is_found_by_its_name(
     path = "/europe/germany/lindau/"
     aioclient_mock.get(LEGACY_BASE_URL + path, text="<html>All locations</html>")
     aioclient_mock.get(SEARCH, json=[_found("Lindau", "47.55", "9.69", "Bavaria")])
-    aioclient_mock.get(LAKE_LIST, json=LAKES)
+    aioclient_mock.get(OUTLINES, json=LAKES)
     today = datetime.now(UTC).date()
     aioclient_mock.get(
         LAKE_POINT,
@@ -623,7 +706,7 @@ async def test_results_can_be_told_apart(
             _found("", "54.90", "8.33"),  # a house number has no name
             _found("Neustadt", "54.10", "10.81"),
             _found("Neustadt", "54.80", "9.10"),
-            {"name": "Nordsee", "lat": "55.0", "lon": "5.0"},
+            {"name": "Nordsee", "lat": "55", "lon": "5", "category": "place"},
         ],
     )
 
@@ -651,8 +734,8 @@ async def test_errors_can_be_corrected_in_the_form(
         if recent:
             aioclient_mock.get(RECENT, **recent)
             aioclient_mock.get(HISTORY, json=_table())
-            aioclient_mock.get(LAKE_LIST, json=[])
-            aioclient_mock.get(MODEL, json=_model(25, swing=8))
+            aioclient_mock.get(OUTLINES, json=NO_LAKES)
+            aioclient_mock.get(MODEL, json=_model())
         return await hass.config_entries.flow.async_configure(flow_id, user_input)
 
     # Nothing to search for, so nothing is sent.
@@ -688,7 +771,8 @@ async def test_a_far_sea_is_confirmed_first(
     aioclient_mock.get(SEARCH, json=[_found("Waren", "53.517", "12.68")])
     aioclient_mock.get(RECENT, json=_table((LATEST, 54.125, 13.625, 5.0)))
     aioclient_mock.get(HISTORY, json=_table())
-    aioclient_mock.get(LAKE_LIST, json=[])
+    aioclient_mock.get(OUTLINES, json=NO_LAKES)
+    aioclient_mock.get(MODEL, json=_model())
 
     flow_id = await _start(hass)
     configure = hass.config_entries.flow.async_configure
@@ -718,6 +802,35 @@ async def test_a_lake_is_offered_beside_the_town_of_the_same_name(
         "Arendsee (Schleswig-Holstein, Germany)",
         "💧 Arendsee (Schleswig-Holstein, Germany)",
     ]
+
+
+async def test_the_search_has_islands_but_no_shops_or_dry_lakes(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    dry = {
+        "category": "water",
+        "type": "lake",
+        "extratags": {"intermittent": "yes"},
+        "boundingbox": ["-29.0", "-27.8", "136.7", "137.9"],
+    }
+    aioclient_mock.get(
+        SEARCH,
+        json=[
+            _found("Taveuni Region", "-16.8", "-179.9") | {"addresstype": "county"},
+            _found("Taveuni", "-16.8", "-179.9")
+            | {"category": "place", "type": "island", "addresstype": "island"},
+            _found("Taveuni Bar", "50.0", "8.0") | {"category": "amenity"},
+            _found("Lake Eyre", "-28.4", "137.3") | dry,
+            _found("Lake Eyre Locality", "-28.5", "137.2") | {"category": "place"},
+        ],
+    )
+
+    places = await SeaTemperatureAPI(hass).search_places("Taveuni")
+
+    # The region comes last, as it is hardly what someone looks for.
+    assert [place.name for place in places] == ["Taveuni", "Taveuni Region"]
+    # This filter is what hid the islands.
+    assert "layer=" not in _urls(aioclient_mock, SEARCH)[0]
 
 
 # --- entries of the former data source -----------------------------------
@@ -803,7 +916,7 @@ async def _setup_named(
     """Set up an older entry of a town whose nearest sea is 90 km away."""
     path = "/europe/germany/waren/"
     aioclient_mock.get(LEGACY_BASE_URL + path, status=status, text="All locations")
-    aioclient_mock.get(MODEL, json=_model(25, swing=8))
+    aioclient_mock.get(MODEL, json=_model())
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=4,
@@ -860,6 +973,42 @@ async def test_the_area_picks_the_right_namesake(
     assert entry.data[CONF_LATITUDE] == 53.625
 
 
+async def test_a_version_1_coast_without_a_path_gets_the_sea(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The former site was never asked about it, so it may well be a coast."""
+    aioclient_mock.get(SEARCH, json=[_found("Phuket", "7.89", "98.39")])
+    aioclient_mock.get(RECENT, json=_table((LATEST, 7.875, 98.125, 30.4)))
+    aioclient_mock.get(MODEL, json=_model())
+    aioclient_mock.get(HISTORY, json=_table())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        unique_id="77",
+        data={CONF_PLACE: "Phuket", CONF_COUNTRY: "Thailand", "place_id": "77"},
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("sensor.seatemperatures_phuket_today").state == "30.4"
+
+
+async def test_only_a_close_sea_counts_while_the_former_site_is_down(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Plön lies at a lake, 28 km from the Baltic."""
+    aioclient_mock.get(SEARCH, json=[_found("Waren", "54.16", "10.42")])
+    aioclient_mock.get(RECENT, json=_table((LATEST, 54.375, 10.625, 5.3)))
+
+    entry = await _setup_named(hass, aioclient_mock, 503, "")
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    # What to do comes before the technical part.
+    assert entry.reason.startswith("No water temperature was found for Waren. Remove")
+
+
 async def test_namesakes_in_an_unknown_area_are_not_guessed(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -886,7 +1035,7 @@ async def test_an_older_entry_that_cannot_be_moved_says_so(
     aioclient_mock.get(LEGACY_BASE_URL + PATH, text=page)
     aioclient_mock.get(SEARCH, json=[SYLT])
     aioclient_mock.get(RECENT, json=LAND)
-    aioclient_mock.get(MODEL, json=_model(25, swing=8))
+    aioclient_mock.get(MODEL, json=_model())
 
     entry = await _setup_legacy(hass)
 

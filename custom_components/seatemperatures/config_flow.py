@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import voluptuous as vol
@@ -20,7 +21,6 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import slugify
 
 from .api import (
-    FrozenLakeError,
     Place,
     SeaTemperatureAPI,
     SeaTemperatureError,
@@ -38,6 +38,8 @@ from .const import (
     MAX_SCAN_INTERVAL_HOURS,
     MIN_SCAN_INTERVAL_HOURS,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 CONF_QUERY = "query"
 CONF_RESULT = "result"
@@ -77,7 +79,8 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     if self._query
                     else []
                 )
-            except SeaTemperatureError:
+            except SeaTemperatureError as err:
+                _LOGGER.warning("The place search failed: %s", err)
                 errors["base"] = "search_failed"
             else:
                 if self._places:
@@ -105,11 +108,10 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._place = self._places[int(user_input[CONF_RESULT])]
             try:
                 self._water = await SeaTemperatureAPI(self.hass).find_water(
-                    self._place.latitude, self._place.longitude, self._place.is_lake
+                    self._place.latitude, self._place.longitude, self._place.lake
                 )
-            except FrozenLakeError:
-                errors[CONF_RESULT] = "frozen"
-            except SeaTemperatureError:
+            except SeaTemperatureError as err:
+                _LOGGER.warning("Looking up the water failed: %s", err)
                 errors["base"] = "cannot_connect"
             else:
                 if self._water is None:
