@@ -52,6 +52,18 @@
       "unavailable": "{entity} ist nicht verfügbar."
     }
   },
+  "launcher": {
+    "no_data": "Keine Daten",
+    "select": "Ort auswählen",
+    "empty": "Noch keine Orte eingerichtet.",
+    "close": "Schließen",
+    "editor": {
+      "place": "Ort",
+      "name": "Name (Optional)",
+      "show_name": "Namen anzeigen",
+      "card": "Karte im Dialog"
+    }
+  },
   "common": {
     "errors": {
       "no_places": "Du musst mindestens einen Ort definieren.",

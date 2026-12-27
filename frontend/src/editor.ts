@@ -37,7 +37,7 @@ const SCHEMA_BOTTOM = [
 ];
 
 /** What the card assumes when a key is absent. The editor must never write these back. */
-const DEFAULTS: Partial<SeaTemperaturesCardConfig> = {
+export const DEFAULTS: Partial<SeaTemperaturesCardConfig> = {
   sort_by: 'default',
   show_trend: true,
   show_last_updated: true,
@@ -55,7 +55,7 @@ const DEFAULTS: Partial<SeaTemperaturesCardConfig> = {
  * real position, but saving that back bakes today's defaults into the user's
  * YAML - and then a later change to a default silently passes them by.
  */
-function withoutDefaults(config: SeaTemperaturesCardConfig): SeaTemperaturesCardConfig {
+export function withoutDefaults(config: SeaTemperaturesCardConfig): SeaTemperaturesCardConfig {
   const cleaned = { ...config } as Record<string, unknown>;
   for (const [key, value] of Object.entries(DEFAULTS)) {
     if (cleaned[key] === value) delete cleaned[key];

@@ -19,6 +19,7 @@ This custom integration for Home Assistant shows the sea temperature at any coas
 - **Detailed Attributes**: Provides today's temperature alongside yesterday, last week, 10-year averages, and a 30-day chart.
 - **Device per Place**: Creates a dedicated device in Home Assistant for each monitored location.
 - **Bundled Custom Card**: Displays current temperatures, a trend indicator (↑/↓/→) against the `yesterday` value, and a 30-day D3 historical area chart.
+- **Badge and Small Card**: One line per place for dashboards with little room; a tap opens the full card in a dialog.
 - **Touch Friendly**: The chart is scrubbable by touch and pen as well as by mouse, without blocking page scrolling.
 - **Accessible**: Place rows are focusable and keyboard-operable, and both the row and the chart expose screen-reader summaries.
 - **Bathing Scale** (optional): Rates how the water feels for a swim. It only looks at the temperature, not at waves, currents or water quality.
@@ -155,6 +156,27 @@ places:
 sort_by: name
 show_country: true
 ```
+
+### Badge and Small Card
+
+For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, the change since yesterday and how the water feels. A tap opens the full card in a dialog.
+
+```yaml
+type: custom:sea-temperatures-tile-card
+places:
+  - sensor.seatemperatures_corfu_today
+  - sensor.seatemperatures_island_of_sylt_today
+card:
+  show_bathing: true
+```
+
+| Name        | Badge | Small card | Description                                                                                       |
+| ----------- | :---: | :--------: | ------------------------------------------------------------------------------------------------- |
+| `place`     |   ✓   |            | The entity or device ID of the place.                                                             |
+| `places`    |       |     ✓      | The places, in the order of the rows, written as in the full card. Leave it out to show them all. |
+| `name`      |   ✓   |            | Own name instead of the place's.                                                                  |
+| `show_name` |   ✓   |            | `false` hides the name.                                                                           |
+| `card`      |   ✓   |     ✓      | Options for the full card in the dialog, e.g. `show_bathing: true`.                               |
 
 ## Created Sensors
 

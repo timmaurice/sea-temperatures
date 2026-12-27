@@ -52,6 +52,18 @@
       "unavailable": "{entity} est indisponible."
     }
   },
+  "launcher": {
+    "no_data": "Aucune donnée",
+    "select": "Sélectionnez un lieu",
+    "empty": "Aucun lieu configuré.",
+    "close": "Fermer",
+    "editor": {
+      "place": "Lieu",
+      "name": "Nom (Optionnel)",
+      "show_name": "Afficher le nom",
+      "card": "Carte dans la fenêtre"
+    }
+  },
   "common": {
     "errors": {
       "no_places": "Vous devez définir au moins un lieu.",

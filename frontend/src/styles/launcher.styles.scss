@@ -1,0 +1,201 @@
+:host {
+  display: block;
+}
+
+button {
+  margin: 0;
+  border: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: start;
+}
+
+.name,
+.fact {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+// One line high: a value that does not fit wraps out of sight as a whole, instead of showing half a number.
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  height: 16px;
+  overflow: hidden;
+}
+
+.fact {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+
+  & + &::before {
+    content: ' · ';
+    white-space: pre;
+  }
+}
+
+ha-card {
+  overflow: hidden;
+}
+
+// Each row is one 56px row of the sections grid, styled like Home Assistant's tile card.
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  // The card's border counts towards the 56px.
+  height: calc(56px - 2 * var(--ha-card-border-width, 1px));
+  padding: 0 10px;
+  background: none;
+
+  &.hint {
+    color: var(--secondary-text-color);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: -2px;
+    border-radius: var(--ha-card-border-radius, 12px);
+  }
+
+  .name {
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    color: var(--primary-text-color);
+  }
+
+  .facts {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--secondary-text-color);
+  }
+}
+
+// The reading on a disc in its bathing colour, where a tile has its icon.
+.reading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--water-color, var(--disabled-color, #bdbdbd)) 20%, transparent);
+  // Half text colour: some of the colours are too light or too dark for a number on their own tint.
+  color: color-mix(in srgb, var(--water-color, var(--secondary-text-color)) 50%, var(--primary-text-color));
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  --mdc-icon-size: 20px;
+}
+
+// Sized like Home Assistant's own entity badge.
+.badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--ha-badge-size, 36px);
+  max-width: 100%;
+  padding: 0 12px 0 8px;
+  border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
+  border-radius: var(--ha-badge-border-radius, 18px);
+  background: var(--ha-card-background, var(--card-background-color, #fff));
+  box-shadow: var(--ha-card-box-shadow, none);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--primary-text-color);
+
+  > ha-icon {
+    flex: none;
+    color: var(--secondary-text-color);
+    --mdc-icon-size: var(--ha-badge-icon-size, 18px);
+  }
+
+  .reading {
+    width: 26px;
+    height: 26px;
+    margin-inline-start: -3px;
+    font-size: 11px;
+    --mdc-icon-size: 16px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--primary-color);
+  }
+
+  .name {
+    font-size: 10px;
+    line-height: 12px;
+    color: var(--secondary-text-color);
+  }
+
+  .facts {
+    line-height: 16px;
+  }
+}
+
+// The full card over the dashboard; it brings its own background and corners.
+dialog {
+  width: min(640px, 95vw);
+  max-width: none;
+  max-height: 95vh;
+  max-height: 95dvh;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--primary-text-color);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+
+  &::backdrop {
+    background: rgba(0, 0, 0, 0.6);
+  }
+
+  @media (max-width: 600px) {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    --ha-card-border-radius: 0;
+  }
+}
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px;
+  pointer-events: none;
+}
+
+.close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  pointer-events: auto;
+
+  &:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: -4px;
+  }
+}

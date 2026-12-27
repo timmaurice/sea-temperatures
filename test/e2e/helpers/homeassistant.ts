@@ -273,9 +273,12 @@ export async function ensureConfigEntry(): Promise<void> {
   step = await api<FlowStep>(`/api/config/config_entries/flow/${step.flow_id}`, {
     body: { query: 'Copenhagen' },
   });
-  step = await api<FlowStep>(`/api/config/config_entries/flow/${step.flow_id}`, {
-    body: { query: 'Copenhagen', result: '0' },
-  });
+  // One slow answer from NOAA must not fail the whole suite; the form stays open for another try.
+  for (let attempt = 0; attempt < 4 && step.type === 'form'; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 10_000));
+    const body = step.step_id === 'pick' ? { query: 'Copenhagen', result: '0' } : { query: 'Copenhagen' };
+    step = await api<FlowStep>(`/api/config/config_entries/flow/${step.flow_id}`, { body });
+  }
   if (step.type !== 'create_entry')
     throw new Error(`Config flow ended with ${step.type} ${step.reason ?? JSON.stringify(step.errors)}`);
 }
