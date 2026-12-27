@@ -70,6 +70,11 @@ the nearest cell with a sea temperature, up to about 100 km away, so the water
 right at the beach can be warmer or colder. NOAA publishes one reading a day,
 about two days later; the `date` attribute tells which day it is for.
 
+NOAA's server cannot be reached from every network. If it does not answer, the
+sea temperature comes from [Open-Meteo](https://open-meteo.com) (CC BY 4.0)
+instead: calculated, for today, and without the 10-year average. It can differ by
+a few degrees near river mouths. The integration returns to NOAA by itself.
+
 **Lakes** mostly use two other sources, whose values are calculated, not measured:
 
 - Lakes in and around the Alps: [Alplakes](https://www.alplakes.eawag.ch) by Eawag (CC BY 4.0), about 125 lakes. One value for the whole lake at 1 m depth, so the water at the shore can be several degrees warmer in spring.

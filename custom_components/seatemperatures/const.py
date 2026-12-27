@@ -13,6 +13,8 @@ CONF_PATH = "path"
 CONF_SOURCE = "source"
 SOURCE_ALPLAKES = "alplakes"
 SOURCE_OPEN_METEO = "open_meteo"
+# The sea from Open-Meteo, while NOAA cannot be reached.
+SOURCE_OPEN_METEO_SEA = "open_meteo_sea"
 # The Alplakes model of the lake.
 CONF_LAKE = "lake"
 CONF_SCAN_INTERVAL_HOURS = "scan_interval_hours"
@@ -43,16 +45,19 @@ ALPLAKES_POINT_URL = "https://alplakes-api.eawag.ch/simulations/1d/point/simstra
 # Open-Meteo serves the DWD ICON weather model, which has a lake model for every
 # lake that fills a grid cell. There the surface temperature is that of the water.
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_SEA_URL = "https://marine-api.open-meteo.com/v1/marine"
 OPEN_METEO_ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
 
 # The licences of Alplakes and Open-Meteo ask for the credit.
 ATTRIBUTIONS = {
     SOURCE_ALPLAKES: "Data: Alplakes, Eawag (CC BY 4.0)",
     SOURCE_OPEN_METEO: "Weather data by Open-Meteo.com (CC BY 4.0)",
+    SOURCE_OPEN_METEO_SEA: "Weather data by Open-Meteo.com (CC BY 4.0)",
 }
 SOURCE_INFO_URLS = {
     SOURCE_ALPLAKES: "https://www.alplakes.eawag.ch",
     SOURCE_OPEN_METEO: "https://open-meteo.com",
+    SOURCE_OPEN_METEO_SEA: "https://open-meteo.com",
 }
 
 # Place search. Its usage policy allows one search per submit, but no search as

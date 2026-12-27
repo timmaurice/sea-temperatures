@@ -31,10 +31,12 @@ from .const import (
     LEGACY_BASE_URL,
     MIN_SCAN_INTERVAL_HOURS,
     OPEN_METEO_ELEVATION_URL,
+    OPEN_METEO_SEA_URL,
     OPEN_METEO_URL,
     SEARCH_URL,
     SOURCE_ALPLAKES,
     SOURCE_OPEN_METEO,
+    SOURCE_OPEN_METEO_SEA,
 )
 from .parser import validate_location_path
 
@@ -63,6 +65,12 @@ MIN_NOAA_LAKE_SIZE = 1.0
 # Requests to NOAA at the same time: readings, and the history behind them.
 NOAA_READINGS_AT_ONCE = 2
 NOAA_HISTORY_AT_ONCE = 1
+# Seconds NOAA is left alone after it could not be reached while Open-Meteo could.
+# Every place would otherwise wait for its own timeout.
+NOAA_PAUSE = 600
+# How long NOAA's last readings stand in for new ones, before Open-Meteo does: it
+# measures differently, so the sensor should not jump with every short outage.
+NOAA_KEEP = timedelta(days=1)
 # Seconds between two place searches: Nominatim allows one a second.
 SEARCH_PAUSE = 1.1
 # The outermost cell centres; the server rejects a request beyond them.
@@ -95,6 +103,9 @@ SAME_TEMPERATURE = 0.11
 MAX_LAKE_ELEVATION = 2000
 # The points tried around a town, in degrees. Fine enough for a narrow lake.
 OPEN_METEO_STEPS = (-0.1, -0.05, 0, 0.05, 0.1)
+# The points tried around a place at the sea; none is further than FAR_SEA_KM.
+OPEN_METEO_SEA_STEPS = (-0.15, 0, 0.15)
+SEA_SURFACE = "sea_surface_temperature"
 
 CHART_DAYS = 30
 AVERAGE_YEARS = 10
@@ -216,7 +227,7 @@ def is_far_sea(
 ) -> bool:
     """Tell whether a place would get the sea from further away than one expects."""
     return (
-        CONF_SOURCE not in water
+        water.get(CONF_SOURCE) in (None, SOURCE_OPEN_METEO_SEA)
         and distance_km(
             latitude, longitude, water[CONF_LATITUDE], water[CONF_LONGITUDE]
         )
@@ -255,6 +266,16 @@ def _nearest_outline(text: str, latitude: float, longitude: float) -> tuple[floa
     )
 
 
+def _daily_means(times: list[str], values: list[float | None]) -> dict[date, float]:
+    """Return the mean of each day of an hourly Open-Meteo series, until now."""
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")
+    days: dict[date, list[float]] = {}
+    for hour, value in zip(times, values, strict=True):
+        if value is not None and hour <= now:
+            days.setdefault(date.fromisoformat(hour[:10]), []).append(value)
+    return {day: fmean(hours) for day, hours in days.items()}
+
+
 def _is_water(hourly: dict[str, list[float | None]]) -> bool:
     """Tell water from land in an Open-Meteo answer."""
     pairs = [
@@ -277,6 +298,7 @@ class SeaTemperatureAPI:
         self.hass = hass
         self._headers = {"User-Agent": DEFAULT_USER_AGENT}
         self._noaa_average: tuple[date, dict[str, float]] | None = None
+        self._noaa_days: tuple[datetime, dict[date, float]] | None = None
         # None where Alplakes has no value for a day.
         self._lake_history: dict[date, float | None] = {}
 
@@ -313,6 +335,8 @@ class SeaTemperatureAPI:
             ),
         )
         async with queue:
+            if time.monotonic() < self.hass.data[DOMAIN].get("noaa_next", 0):
+                raise SeaTemperatureError("NOAA could not be reached a moment ago")
             text = await self._get(
                 f"{ERDDAP_URL}/{dataset}.json?sst[{days}][0][{latitude}][{longitude}]"
             )
@@ -434,23 +458,145 @@ class SeaTemperatureAPI:
                 # The place may be on a coast, which does not need Alplakes.
                 failed = err
 
-        sea = None
-        if lake is not None:
-            if max(lake[1] - lake[0], lake[3] - lake[2]) >= MIN_NOAA_LAKE_SIZE:
-                sea = await self.find_sea_cell(latitude, longitude, 0)
-        else:
-            # A town at one of the largest lakes is no coast, but its cell has one.
-            sea = await self.find_sea_cell(
-                latitude, longitude, SEARCH_RADIUS if coast else 0
-            )
-        water = sea and {CONF_LATITUDE: sea[0], CONF_LONGITUDE: sea[1]}
+        sea = water = no_noaa = None
+        try:
+            if lake is not None:
+                if max(lake[1] - lake[0], lake[3] - lake[2]) >= MIN_NOAA_LAKE_SIZE:
+                    sea = await self.find_sea_cell(latitude, longitude, 0)
+            else:
+                # A town at one of the largest lakes is no coast, but its cell has one.
+                sea = await self.find_sea_cell(
+                    latitude, longitude, SEARCH_RADIUS if coast else 0
+                )
+        except SeaTemperatureError as err:
+            no_noaa = err
+            # A lake must not become the sea beside it.
+            if lake is None and coast:
+                water = await self._find_other_sea(latitude, longitude, err)
+        if sea:
+            water = {CONF_LATITUDE: sea[0], CONF_LONGITUDE: sea[1]}
         if water and not is_far_sea(latitude, longitude, water):
             return water
         # Without the outlines, other water may stand in for a lake right here.
         if failed is not None:
             raise failed
         # Water right at the place is better than a sea far away.
-        return await self._find_model_water(latitude, longitude, lake) or water
+        water = await self._find_model_water(latitude, longitude, lake) or water
+        if water is None and no_noaa is not None:
+            raise no_noaa
+        return water
+
+    async def _find_other_sea(
+        self, latitude: float, longitude: float, failed: SeaTemperatureError
+    ) -> dict[str, Any] | None:
+        """Return the nearest sea Open-Meteo knows, while NOAA does not answer."""
+        points = [
+            (
+                round(max(-MAX_LATITUDE, min(MAX_LATITUDE, latitude + north)), 4),
+                round(max(-MAX_LONGITUDE, min(MAX_LONGITUDE, longitude + east)), 4),
+            )
+            for north in OPEN_METEO_SEA_STEPS
+            for east in OPEN_METEO_SEA_STEPS
+        ]
+        try:
+            answers = await self._ask_sea(points, 0, failed)
+        except SeaTemperatureError as err:
+            _LOGGER.debug("Open-Meteo has no answer either: %s", err)
+            return None
+        # The answer is for the nearest sea cell, which can be off the point.
+        cells = [
+            (answer["latitude"], answer["longitude"])
+            for answer in answers
+            if any(value is not None for value in answer["hourly"][SEA_SURFACE])
+        ]
+        nearest = min(
+            cells,
+            key=lambda cell: distance_km(latitude, longitude, *cell),
+            default=None,
+        )
+        if nearest is None or distance_km(latitude, longitude, *nearest) > FAR_SEA_KM:
+            return None
+        return {
+            CONF_SOURCE: SOURCE_OPEN_METEO_SEA,
+            CONF_LATITUDE: round(nearest[0], 4),
+            CONF_LONGITUDE: round(nearest[1], 4),
+        }
+
+    async def _ask_sea(
+        self,
+        points: list[tuple[float, float]],
+        past_days: int,
+        failed: SeaTemperatureError | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return Open-Meteo's sea temperatures for each point.
+
+        ``failed`` is NOAA's error, if that is why Open-Meteo is asked.
+        """
+        params = {
+            "latitude": ",".join(str(point[0]) for point in points),
+            "longitude": ",".join(str(point[1]) for point in points),
+            "hourly": SEA_SURFACE,
+            "past_days": past_days,
+            "forecast_days": 1,
+        }
+        text = await self._get(f"{OPEN_METEO_SEA_URL}?{urlencode(params)}")
+        try:
+            answers = json.loads(text)
+            # A single point comes without the list around it.
+            answers = answers if isinstance(answers, list) else [answers]
+            for answer in answers:
+                if len(answer["hourly"]["time"]) != len(answer["hourly"][SEA_SURFACE]):
+                    raise ValueError("columns of different length")
+                float(answer["latitude"]), float(answer["longitude"])
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from Open-Meteo: {err}", SITE_ERROR_RETRY_AFTER
+            ) from err
+        # The network is fine, so it is NOAA. An answer with an error is no timeout.
+        if failed is not None and isinstance(
+            failed.__cause__, aiohttp.ClientConnectionError
+        ):
+            self.hass.data.setdefault(DOMAIN, {})["noaa_next"] = (
+                time.monotonic() + NOAA_PAUSE
+            )
+        return answers
+
+    async def _get_sea_days(
+        self,
+        latitude: float,
+        longitude: float,
+        failed: SeaTemperatureError | None = None,
+    ) -> dict[date, float]:
+        """Return the daily means of the sea at an Open-Meteo point."""
+        (answer,) = await self._ask_sea([(latitude, longitude)], CHART_DAYS - 1, failed)
+        return _daily_means(answer["hourly"]["time"], answer["hourly"][SEA_SURFACE])
+
+    async def _get_noaa_days(
+        self, latitude: float, longitude: float
+    ) -> tuple[dict[date, float], str | None]:
+        """Return NOAA's last 30 days, or a stand-in and the source of that."""
+        try:
+            readings = await self._query(
+                DATASET_RECENT,
+                f"last-{CHART_DAYS - 1}:last",
+                f"({latitude})",
+                f"({longitude})",
+            )
+        except SeaTemperatureError as err:
+            now = datetime.now(UTC)
+            if self._noaa_days and now - self._noaa_days[0] < NOAA_KEEP:
+                return self._noaa_days[1], None
+            try:
+                days = await self._get_sea_days(latitude, longitude, err)
+            except SeaTemperatureError as other:
+                _LOGGER.debug("Open-Meteo has no answer either: %s", other)
+                days = {}
+            if not days:
+                raise
+            return days, SOURCE_OPEN_METEO_SEA
+        days = {reading.day: reading.celsius for reading in readings}
+        self._noaa_days = (datetime.now(UTC), days)
+        return days, None
 
     async def _find_alpine_lake(
         self, latitude: float, longitude: float, is_lake: bool
@@ -612,14 +758,10 @@ class SeaTemperatureAPI:
             )
         elif source == SOURCE_OPEN_METEO:
             by_day = await self._get_model_days(latitude, longitude)
+        elif source == SOURCE_OPEN_METEO_SEA:
+            by_day = await self._get_sea_days(latitude, longitude)
         else:
-            readings = await self._query(
-                DATASET_RECENT,
-                f"last-{CHART_DAYS - 1}:last",
-                f"({latitude})",
-                f"({longitude})",
-            )
-            by_day = {reading.day: reading.celsius for reading in readings}
+            by_day, source = await self._get_noaa_days(latitude, longitude)
         if not by_day:
             return {}
 
@@ -631,12 +773,14 @@ class SeaTemperatureAPI:
             if value is not None:
                 sst[key] = value
 
-        average = self.average(entry_data, latest)
+        # NOAA's average does not go with readings from elsewhere.
+        average = self.average({**entry_data, CONF_SOURCE: source}, latest)
         if average:
             sst["average"] = average
 
         return {
             "date": latest.isoformat(),
+            "source": source,
             "sst": sst,
             "charts": {
                 "last_thirty": {
@@ -673,17 +817,11 @@ class SeaTemperatureAPI:
     ) -> dict[date, float]:
         """Return the daily means of an Open-Meteo point until now."""
         (answer,) = await self._ask_model([(latitude, longitude)], CHART_DAYS - 1)
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")
-        days: dict[date, list[float]] = {}
-        for hour, value in zip(
-            answer["hourly"]["time"],
-            answer["hourly"]["surface_temperature"],
-            strict=True,
-        ):
-            if value is not None and hour <= now:
-                days.setdefault(date.fromisoformat(hour[:10]), []).append(value)
+        days = _daily_means(
+            answer["hourly"]["time"], answer["hourly"]["surface_temperature"]
+        )
         # Fresh water is never below 0 °C; the model then reports its ice.
-        return {day: max(0.0, fmean(hours)) for day, hours in days.items()}
+        return {day: max(0.0, mean) for day, mean in days.items()}
 
     async def load_history(self, entry_data: Mapping[str, Any], day: date) -> None:
         """Load what the 10-year average of a day needs."""

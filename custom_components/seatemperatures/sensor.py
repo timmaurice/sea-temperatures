@@ -83,7 +83,6 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         self._place_name = entry.data.get(CONF_PLACE, "Unknown")
         # Shared with the unique_id migration, so both sides agree on the id.
         self._location_key = entry_location_key(entry)
-        self._attr_attribution = ATTRIBUTIONS.get(entry.data.get(CONF_SOURCE))
 
         place_prefix = slugify(self._place_name)
 
@@ -93,6 +92,12 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         # entity_id and their history.
         self._attr_unique_id = build_unique_id(self._location_key, description.key)
         self.entity_id = f"sensor.{DOMAIN}_{place_prefix}_{description.key}"
+
+    @property
+    def attribution(self) -> str | None:
+        """Return the credit for the source of the current reading."""
+        data = self.coordinator.data or self._entry.data
+        return ATTRIBUTIONS.get(data.get(CONF_SOURCE))
 
     @property
     def native_value(self) -> float | None:

@@ -526,6 +526,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
    * `last_updated` is reset by every restart, so it says nothing about the reading.
    */
   private _lastUpdatedText(place: SeaTemperatureData): string {
+    if (place.unavailable) return localize(this.hass, 'launcher.no_data');
     const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(place.date ?? '');
     if (match) {
       // Built from parts so a bare ISO date is not shifted by the time zone.

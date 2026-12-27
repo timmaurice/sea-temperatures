@@ -32,7 +32,8 @@ from .const import (
     DEFAULT_SCAN_INTERVAL_HOURS,
     MAX_SCAN_INTERVAL_HOURS,
     MIN_SCAN_INTERVAL_HOURS,
-    SOURCE_OPEN_METEO,
+    SOURCE_ALPLAKES,
+    SOURCE_OPEN_METEO_SEA,
 )
 
 # The package logger, not this module's: the coordinator logged through it while
@@ -104,6 +105,8 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         the network is down is not retried.
         """
         data = self.config_entry.data
+        if data.get(CONF_SOURCE) == SOURCE_OPEN_METEO_SEA:
+            return await self._async_return_to_noaa()
         if CONF_LATITUDE in data and CONF_LONGITUDE in data:
             return data
 
@@ -154,6 +157,25 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.hass.config_entries.async_update_entry(
             self.config_entry, data={**data, **water}
         )
+        return self.config_entry.data
+
+    async def _async_return_to_noaa(self) -> Mapping[str, Any]:
+        """Move a place that was set up without NOAA to its cell, once it answers."""
+        data = self.config_entry.data
+        try:
+            cell = await self._api.find_sea_cell(
+                data[CONF_LATITUDE], data[CONF_LONGITUDE]
+            )
+        except SeaTemperatureError:
+            return data
+        if cell is None:
+            return data
+        water = {CONF_LATITUDE: cell[0], CONF_LONGITUDE: cell[1]}
+        if is_far_sea(data[CONF_LATITUDE], data[CONF_LONGITUDE], water):
+            return data
+        moved = {key: value for key, value in data.items() if key != CONF_SOURCE}
+        moved |= water
+        self.hass.config_entries.async_update_entry(self.config_entry, data=moved)
         return self.config_entry.data
 
     async def _async_search_place(self) -> Place | None:
@@ -208,10 +230,7 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 retry_after=SITE_ERROR_RETRY_AFTER if in_setup else None,
             )
 
-        if (
-            "average" not in data["sst"]
-            and self.config_entry.data.get(CONF_SOURCE) != SOURCE_OPEN_METEO
-        ):
+        if "average" not in data["sst"] and data["source"] in (None, SOURCE_ALPLAKES):
             # In the background: it waits for its turn, which would hold up the setup.
             self.config_entry.async_create_background_task(
                 self.hass,

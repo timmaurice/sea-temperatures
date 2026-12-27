@@ -25,10 +25,12 @@ from custom_components.seatemperatures.const import (
     DATASET_HISTORY,
     DATASET_RECENT,
     DOMAIN,
+    OPEN_METEO_SEA_URL,
 )
 
 RECENT = re.compile(DATASET_RECENT)
 HISTORY = re.compile(DATASET_HISTORY)
+SEA = re.compile(re.escape(OPEN_METEO_SEA_URL))
 EMPTY = {"table": {"rows": []}}
 READING = {"table": {"rows": [["2026-12-25T12:00:00Z", 0, 55.625, 12.625, 4.44]]}}
 
@@ -90,6 +92,7 @@ async def test_a_failing_site_is_left_alone_for_an_hour(
 ) -> None:
     """Core alone would ask about a dozen times in that hour."""
     aioclient_mock.get(RECENT, **answer)
+    aioclient_mock.get(SEA, status=503)
     entry = await _setup(hass)
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
@@ -109,6 +112,7 @@ async def test_a_longer_retry_after_is_honoured(
 ) -> None:
     """The site knows better than we do when it wants the next request."""
     aioclient_mock.get(RECENT, status=429, headers={"Retry-After": "7200"})
+    aioclient_mock.get(SEA, status=503)
     await _setup(hass)
 
     assert await _requests_after(hass, freezer, aioclient_mock, 119) == 1
@@ -126,6 +130,7 @@ async def test_an_unreachable_site_is_retried_soon(
         RECENT,
         exc=aiohttp.ClientConnectorError(MagicMock(), OSError("no route to host")),
     )
+    aioclient_mock.get(SEA, exc=aiohttp.ClientError("no network"))
     entry = await _setup(hass)
     assert entry.state is ConfigEntryState.SETUP_RETRY
 

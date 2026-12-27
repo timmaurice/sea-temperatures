@@ -37,10 +37,12 @@ from custom_components.seatemperatures.const import (
     DOMAIN,
     LEGACY_BASE_URL,
     OPEN_METEO_ELEVATION_URL,
+    OPEN_METEO_SEA_URL,
     OPEN_METEO_URL,
     SEARCH_URL,
     SOURCE_ALPLAKES,
     SOURCE_OPEN_METEO,
+    SOURCE_OPEN_METEO_SEA,
 )
 from custom_components.seatemperatures.parser import validate_location_path
 
@@ -53,6 +55,7 @@ CELL = {CONF_LATITUDE: 54.875, CONF_LONGITUDE: 8.375}
 OUTLINES = re.compile(re.escape(ALPLAKES_OUTLINES_URL))
 LAKE_POINT = re.compile(re.escape(ALPLAKES_POINT_URL))
 MODEL = re.compile(re.escape(OPEN_METEO_URL))
+SEA = re.compile(re.escape(OPEN_METEO_SEA_URL))
 ELEVATION = re.compile(re.escape(OPEN_METEO_ELEVATION_URL))
 
 
@@ -210,6 +213,7 @@ async def test_a_login_page_is_a_failed_fetch(
 ) -> None:
     """A hotel network answers 200 with HTML."""
     aioclient_mock.get(RECENT, text="<html>Please log in</html>")
+    aioclient_mock.get(SEA, text="<html>Please log in</html>")
 
     with pytest.raises(SeaTemperatureError):
         await SeaTemperatureAPI(hass).get_temperatures(CELL)
@@ -736,6 +740,7 @@ async def test_errors_can_be_corrected_in_the_form(
             aioclient_mock.get(HISTORY, json=_table())
             aioclient_mock.get(OUTLINES, json=NO_LAKES)
             aioclient_mock.get(MODEL, json=_model())
+            aioclient_mock.get(SEA, status=503)
         return await hass.config_entries.flow.async_configure(flow_id, user_input)
 
     # Nothing to search for, so nothing is sent.
@@ -1041,3 +1046,134 @@ async def test_an_older_entry_that_cannot_be_moved_says_so(
 
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert "Island of Sylt" in entry.reason
+
+
+UNREACHABLE = {"exc": aiohttp.ServerTimeoutError("Connection timeout")}
+SEA_CELL = (54.88, 8.29)
+
+
+def _sea(points: int = 1, value: float | None = 6.8, at=SEA_CELL) -> list:
+    """An Open-Meteo answer with the same sea temperature at every hour."""
+    return [
+        {
+            "latitude": at[0],
+            "longitude": at[1],
+            "hourly": {
+                "time": answer["hourly"]["time"],
+                "sea_surface_temperature": [value] * 720,
+            },
+        }
+        for answer in _model(points)
+    ]
+
+
+async def test_a_place_works_while_noaa_cannot_be_reached(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, **UNREACHABLE)
+    aioclient_mock.get(SEA, json=_sea())
+
+    data = await SeaTemperatureAPI(hass).get_temperatures(CELL)
+
+    assert data["date"] == datetime.now(UTC).date().isoformat()
+    assert data["source"] == SOURCE_OPEN_METEO_SEA
+    assert data["sst"] == {"today": 6.8, "yesterday": 6.8, "last_week": 6.8}
+    assert len(data["charts"]["last_thirty"]["series"]) == 30
+
+    # The next place does not wait for the same timeout.
+    await SeaTemperatureAPI(hass).get_temperatures(CELL)
+    assert len(_urls(aioclient_mock, RECENT)) == 1
+
+
+async def test_a_short_outage_does_not_change_the_source(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    aioclient_mock.get(RECENT, json=_month())
+    api = SeaTemperatureAPI(hass)
+    before = await api.get_temperatures(CELL)
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, **UNREACHABLE)
+    assert await api.get_temperatures(CELL) == before
+
+    freezer.tick(timedelta(hours=25))
+    aioclient_mock.get(SEA, json=_sea())
+    data = await api.get_temperatures(CELL)
+    assert data["source"] == SOURCE_OPEN_METEO_SEA
+
+
+async def test_a_dead_network_is_not_blamed_on_noaa(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, **UNREACHABLE)
+    aioclient_mock.get(SEA, **UNREACHABLE)
+    for _ in range(2):
+        with pytest.raises(SeaTemperatureError, match="noaa"):
+            await SeaTemperatureAPI(hass).get_temperatures(CELL)
+    assert len(_urls(aioclient_mock, RECENT)) == 2
+
+
+async def test_water_without_noaa(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(SEA, json=_sea(9))
+    aioclient_mock.get(MODEL, json=_model(water=(12,)))
+    aioclient_mock.get(ELEVATION, json={"elevation": [60]})
+    api = SeaTemperatureAPI(hass)
+
+    assert await api.find_water(54.9, 8.33) == {
+        CONF_SOURCE: SOURCE_OPEN_METEO_SEA,
+        CONF_LATITUDE: 54.88,
+        CONF_LONGITUDE: 8.29,
+    }
+    # Too far from that sea, but at a lake.
+    lake = await api.find_water(54.9, 12.68)
+    assert lake[CONF_SOURCE] == SOURCE_OPEN_METEO
+
+    # Neither: the place may well have a sea that only NOAA knows.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(SEA, json=_sea(9, None))
+    aioclient_mock.get(MODEL, json=_model())
+    with pytest.raises(SeaTemperatureError):
+        await api.find_water(54.9, 8.33)
+
+
+async def test_an_older_entry_starts_without_noaa_and_returns_to_it(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(LEGACY_BASE_URL + PATH, text=LEGACY_PAGE)
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(re.compile(r"marine.*past_days=0"), json=_sea(9))
+    aioclient_mock.get(re.compile(r"marine.*past_days=29"), json=_sea())
+
+    entry = await _setup_legacy(hass)
+
+    entity_id = "sensor.seatemperatures_island_of_sylt_today"
+    assert entry.state is ConfigEntryState.LOADED
+    state = hass.states.get(entity_id)
+    assert state.state == "6.8"
+    assert "Open-Meteo" in state.attributes["attribution"]
+    assert "average_avg" not in state.attributes
+
+    def noaa(cells: dict) -> None:
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(re.compile(r"sst%5Blast%5D"), json=cells)
+        aioclient_mock.get(re.compile(r"sst%5Blast-29:last%5D"), json=_month())
+        aioclient_mock.get(HISTORY, json=_table())
+        aioclient_mock.get(SEA, json=_sea())
+
+    # NOAA's nearest cell is too far away to stand for this place.
+    noaa(_table((LATEST, 54.125, 8.375, 5.0)))
+    await entry.runtime_data.async_refresh()
+    assert entry.data[CONF_SOURCE] == SOURCE_OPEN_METEO_SEA
+
+    noaa(CELLS)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert CONF_SOURCE not in entry.data
+    assert (entry.data[CONF_LATITUDE], entry.data[CONF_LONGITUDE]) == (54.875, 8.375)
+    state = hass.states.get(entity_id)
+    assert state.state == "4.0"
+    assert "attribution" not in state.attributes

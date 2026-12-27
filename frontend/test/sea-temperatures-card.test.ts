@@ -736,6 +736,8 @@ describe('SeaTemperaturesCard', () => {
       const value = card.shadowRoot?.querySelector('.temp-value');
       expect(value?.classList.contains('unavailable')).toBe(true);
       expect(value?.textContent?.trim()).not.toContain('unavailable');
+      // The state's own time is that of the last restart, not of a reading.
+      expect(card.shadowRoot?.querySelector('.last-updated')?.textContent).toBe('No data');
       // No misleading trend delta against a missing reading.
       expect(card.shadowRoot?.querySelector('.current-trend')).toBeNull();
       card.remove();
