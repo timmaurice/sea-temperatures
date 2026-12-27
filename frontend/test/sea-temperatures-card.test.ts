@@ -253,6 +253,59 @@ describe('SeaTemperaturesCard', () => {
       cardDisabled.remove();
     });
 
+    it('renders the bathing scale only when show_bathing is set', async () => {
+      const cardDefault = await setupCard({});
+      expect(cardDefault.shadowRoot?.querySelector('.bathing')).toBeNull();
+      cardDefault.remove();
+
+      const cardEnabled = await setupCard({ show_bathing: true });
+      expect(cardEnabled.shadowRoot?.querySelector('.bathing')).not.toBeNull();
+      cardEnabled.remove();
+    });
+
+    it.each([
+      ['-1.8', '°C', 'Dangerously cold', '0.0%'],
+      ['14.9', '°C', 'Dangerously cold', '46.6%'],
+      ['15', '°C', 'Cold', '46.9%'],
+      ['21', '°C', 'Refreshing', '65.6%'],
+      ['25', '°C', 'Warm', '78.1%'],
+      ['40', '°C', 'Warm', '100.0%'],
+      ['68', '°F', 'Cold', '62.5%'],
+    ])('rates %s%s as %s', async (state, unit, level, left) => {
+      const card = await setupCard({ show_bathing: true });
+      const sensor = card.hass.states['sensor.sea_temp_sensor'];
+      card.hass = {
+        ...card.hass,
+        states: {
+          'sensor.sea_temp_sensor': {
+            ...sensor,
+            state,
+            attributes: { ...sensor.attributes, unit_of_measurement: unit },
+          },
+        },
+      } as HomeAssistant;
+      await card.updateComplete;
+
+      const root = card.shadowRoot!;
+      expect(root.querySelector('.bathing-level')?.textContent).toBe(level);
+      expect(root.querySelector('.bathing-marker')?.getAttribute('style')).toBe(`left: ${left}`);
+      const limits = [...root.querySelectorAll('.bathing-limit')].map((limit) => limit.textContent);
+      expect(limits).toEqual(unit === '°F' ? ['77°', '70°', '59°'] : ['25°', '21°', '15°']);
+      card.remove();
+    });
+
+    it('leaves the bathing scale out while the place is unavailable', async () => {
+      const card = await setupCard({ show_bathing: true });
+      const sensor = card.hass.states['sensor.sea_temp_sensor'];
+      card.hass = {
+        ...card.hass,
+        states: { 'sensor.sea_temp_sensor': { ...sensor, state: 'unavailable' } },
+      } as HomeAssistant;
+      await card.updateComplete;
+      expect(card.shadowRoot?.querySelector('.bathing')).toBeNull();
+      card.remove();
+    });
+
     it('renders SVG chart container strictly when show_chart is true or omitted', async () => {
       const cardEnabled = await setupCard({ show_chart: true });
       expect(cardEnabled.shadowRoot?.querySelector('.chart-container')).not.toBeNull();

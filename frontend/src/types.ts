@@ -90,5 +90,6 @@ export interface SeaTemperaturesCardConfig extends LovelaceCardConfig {
   show_stats?: boolean;
   show_chart?: boolean;
   show_country?: boolean;
+  show_bathing?: boolean;
   chart_smoothing?: 'smooth' | 'linear' | 'step';
 }

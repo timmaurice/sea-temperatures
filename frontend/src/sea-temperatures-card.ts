@@ -34,8 +34,19 @@ const CARD_HEADER_HEIGHT = 68; // ha-card's own title bar
 const PLACE_HEADER_HEIGHT = 62; // name, timestamp and reading, plus its margin
 const PLACE_STATS_HEIGHT = 57;
 const PLACE_CHART_HEIGHT = 136; // 120px chart plus its margin
+const PLACE_BATHING_HEIGHT = 59; // rating line, scale and its limits
 const PLACE_WARNING_HEIGHT = 40;
 const PLACE_ROW_SEPARATION = 28; // row padding plus the flex gap between rows
+
+// Bathing levels by their lower limit in °C. Cold shock is likely below 15 °C, and
+// breathing is affected up to about 25 °C (RNLI, National Center for Cold Water Safety).
+const BATHING_SCALE_MAX = 32;
+const BATHING_LEVELS = [
+  { key: 'warm', from: 25 },
+  { key: 'cool', from: 21 },
+  { key: 'cold', from: 15 },
+  { key: 'dangerous', from: -Infinity },
+];
 
 interface SeaTemperatureData {
   name: string;
@@ -115,6 +126,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       show_stats: true,
       show_chart: true,
       show_country: false,
+      show_bathing: false,
       chart_smoothing: 'smooth',
       ...config,
     };
@@ -217,6 +229,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       }
 
       height += PLACE_HEADER_HEIGHT;
+      if (config.show_bathing && !place?.unavailable) height += PLACE_BATHING_HEIGHT;
       if (config.show_stats !== false && this._hasStats(place)) height += PLACE_STATS_HEIGHT;
       if (config.show_chart !== false && this._hasChart(place)) height += PLACE_CHART_HEIGHT;
     }
@@ -642,6 +655,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
                       </div>
                     </div>
 
+                    ${this._config.show_bathing ? this._renderBathing(place) : ''}
                     ${
                       this._config.show_stats !== false
                         ? html`
@@ -681,6 +695,37 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     const precision = this.hass.entities?.[entityId]?.display_precision;
     if (typeof precision !== 'number' || precision < 0 || precision > 20) return undefined;
     return { minimumFractionDigits: precision, maximumFractionDigits: precision };
+  }
+
+  /** How the water feels for a swim, as a rating and a marker on a scale. */
+  private _renderBathing(place: SeaTemperatureData): TemplateResult {
+    if (!isNumeric(place.temperature)) return html``;
+
+    const isFahrenheit = place.unit === '°F' || place.unit === 'F';
+    const value = Number(place.temperature);
+    const celsius = isFahrenheit ? (value - 32) / 1.8 : value;
+    const level = BATHING_LEVELS.find(({ from }) => celsius >= from)!.key;
+    const position = (degrees: number) =>
+      `${(Math.min(Math.max(degrees / BATHING_SCALE_MAX, 0), 1) * 100).toFixed(1)}%`;
+    const limits = BATHING_LEVELS.map(({ from }) => from).filter(Number.isFinite);
+
+    return html`
+      <div class="bathing">
+        <div>
+          <span class="bathing-level">${localize(this.hass, `card.bathing.${level}`)}</span>
+          <span class="bathing-hint">${localize(this.hass, `card.bathing.${level}_hint`)}</span>
+        </div>
+        <div class="bathing-scale" aria-hidden="true">
+          <div class="bathing-marker" style="left: ${position(celsius)}"></div>
+          ${limits.map(
+            (limit) =>
+              html`<span class="bathing-limit" style="left: ${position(limit)}"
+                >${Math.round(isFahrenheit ? limit * 1.8 + 32 : limit)}°</span
+              >`,
+          )}
+        </div>
+      </div>
+    `;
   }
 
   private _renderStat(label: string, value?: string, unit?: string): TemplateResult {

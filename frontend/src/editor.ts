@@ -30,6 +30,7 @@ const SCHEMA_BOTTOM = [
       { name: 'show_stats', selector: { boolean: {} } },
       { name: 'show_chart', selector: { boolean: {} } },
       { name: 'show_country', selector: { boolean: {} } },
+      { name: 'show_bathing', selector: { boolean: {} } },
       { name: 'chart_smoothing', selector: { select: { options: ['smooth', 'linear', 'step'] } } },
     ],
   },
@@ -43,6 +44,7 @@ const DEFAULTS: Partial<SeaTemperaturesCardConfig> = {
   show_stats: true,
   show_chart: true,
   show_country: false,
+  show_bathing: false,
   chart_smoothing: 'smooth',
 };
 
