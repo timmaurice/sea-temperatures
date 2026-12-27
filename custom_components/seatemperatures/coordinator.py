@@ -30,6 +30,7 @@ from .const import (
     CONF_SCAN_INTERVAL_HOURS,
     CONF_SOURCE,
     DEFAULT_SCAN_INTERVAL_HOURS,
+    DOMAIN,
     MAX_SCAN_INTERVAL_HOURS,
     MIN_SCAN_INTERVAL_HOURS,
     SOURCE_ALPLAKES,
@@ -175,7 +176,18 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return data
         moved = {key: value for key, value in data.items() if key != CONF_SOURCE}
         moved |= water
-        self.hass.config_entries.async_update_entry(self.config_entry, data=moved)
+        # The id has the cell in it, so that the place cannot be added twice.
+        unique_id = self.config_entry.unique_id or ""
+        old_cell = f"{data[CONF_LATITUDE]}_{data[CONF_LONGITUDE]}_"
+        if unique_id.startswith(old_cell):
+            new_id = f"{cell[0]}_{cell[1]}_{unique_id.removeprefix(old_cell)}"
+            if not self.hass.config_entries.async_entry_for_domain_unique_id(
+                DOMAIN, new_id
+            ):
+                unique_id = new_id
+        self.hass.config_entries.async_update_entry(
+            self.config_entry, data=moved, unique_id=unique_id or None
+        )
         return self.config_entry.data
 
     async def _async_search_place(self) -> Place | None:

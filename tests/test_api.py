@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
@@ -257,9 +258,9 @@ def _model(
     position: tuple[float, float] = (0.0, 0.0),
 ) -> list:
     """An Open-Meteo answer: land, but water at the given points."""
-    start = datetime.now(UTC).replace(hour=0, minute=0) - timedelta(days=29)
-    hours = [f"{start + timedelta(hours=h):%Y-%m-%dT%H:00}" for h in range(30 * 24)]
-    calm = [mean] * 720
+    start = datetime.now(UTC).replace(hour=0, minute=0) - timedelta(days=30)
+    hours = [f"{start + timedelta(hours=h):%Y-%m-%dT%H:00}" for h in range(31 * 24)]
+    calm = [mean] * len(hours)
     return [
         {
             "latitude": position[0],
@@ -269,7 +270,9 @@ def _model(
                 "surface_temperature": calm,
                 # As steady as a lake, like snow or a Norwegian winter, but the
                 # soil below is a little warmer.
-                "soil_temperature_54cm": calm if i in water else [mean + 0.4] * 720,
+                "soil_temperature_54cm": calm
+                if i in water
+                else [mean + 0.4] * len(hours),
             },
         }
         for i in range(points)
@@ -601,6 +604,29 @@ async def test_readings_of_a_lake_from_the_weather_model(
     aioclient_mock.get(MODEL, json=_model(1, water=(0,), mean=-4.0)[0])
     readings = await SeaTemperatureAPI(hass).get_temperatures(data)
     assert readings["sst"]["today"] == 0.0
+
+
+@pytest.mark.parametrize("source", [SOURCE_OPEN_METEO, SOURCE_OPEN_METEO_SEA])
+async def test_a_day_that_has_just_begun_is_no_change(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer, source: str
+) -> None:
+    """Water that is 2 °C colder every night has the same temperature every day."""
+    freezer.move_to("2026-12-27T06:20:00Z")
+    (answer,) = _sea() if source == SOURCE_OPEN_METEO_SEA else _model(1, water=(0,))
+    hourly = answer["hourly"]
+    for name in hourly.keys() - {"time"}:
+        hourly[name] = [10.0 if int(h[11:13]) < 12 else 12.0 for h in hourly["time"]]
+    aioclient_mock.get(SEA if source == SOURCE_OPEN_METEO_SEA else MODEL, json=[answer])
+
+    data = await SeaTemperatureAPI(hass).get_temperatures(
+        {CONF_SOURCE: source, CONF_LATITUDE: 46.8, CONF_LONGITUDE: 17.7}
+    )
+
+    assert data["date"] == "2026-12-27"
+    assert data["sst"] == {"today": 11.0, "yesterday": 11.0, "last_week": 11.0}
+    chart = data["charts"]["last_thirty"]
+    assert chart["series"] == [11.0] * 30
+    assert chart["labels"][0] == "2026-11-28"
 
 
 async def test_an_older_lake_entry_is_found_by_its_name(
@@ -1060,7 +1086,7 @@ def _sea(points: int = 1, value: float | None = 6.8, at=SEA_CELL) -> list:
             "longitude": at[1],
             "hourly": {
                 "time": answer["hourly"]["time"],
-                "sea_surface_temperature": [value] * 720,
+                "sea_surface_temperature": [value] * len(answer["hourly"]["time"]),
             },
         }
         for answer in _model(points)
@@ -1103,14 +1129,104 @@ async def test_a_short_outage_does_not_change_the_source(
 
 
 async def test_a_dead_network_is_not_blamed_on_noaa(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
 ) -> None:
     aioclient_mock.get(RECENT, **UNREACHABLE)
     aioclient_mock.get(SEA, **UNREACHABLE)
     for _ in range(2):
         with pytest.raises(SeaTemperatureError, match="noaa"):
             await SeaTemperatureAPI(hass).get_temperatures(CELL)
+        # Home Assistant's first retry of a failed setup.
+        freezer.tick(5)
     assert len(_urls(aioclient_mock, RECENT)) == 2
+
+
+@pytest.mark.parametrize(
+    "timeout", [aiohttp.ServerTimeoutError("Connection timeout"), TimeoutError()]
+)
+async def test_places_do_not_queue_for_the_same_timeout(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    freezer,
+    timeout: Exception,
+) -> None:
+    """Home Assistant's start took 30 s longer for every two places."""
+    aioclient_mock.get(RECENT, exc=timeout)
+    aioclient_mock.get(SEA, json=_sea())
+    stored = {CONF_SOURCE: SOURCE_OPEN_METEO_SEA} | CELL
+    entries = [
+        MockConfigEntry(domain=DOMAIN, version=4, data={CONF_PLACE: f"P{i}"} | data)
+        for i, data in enumerate([stored] * 6)
+    ]
+    for entry in entries:
+        entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entries[0].entry_id)
+    await hass.async_block_till_done()
+
+    assert all(entry.state is ConfigEntryState.LOADED for entry in entries)
+    assert 1 <= len(_urls(aioclient_mock, RECENT)) <= 2
+
+    # Once Open-Meteo stood in for a NOAA place, NOAA is left alone for longer.
+    freezer.tick(5)
+    asked = len(_urls(aioclient_mock, RECENT))
+    for _ in range(2):
+        await SeaTemperatureAPI(hass).get_temperatures(CELL)
+        freezer.tick(5)
+    assert len(_urls(aioclient_mock, RECENT)) == asked + 1
+
+
+async def test_a_late_timeout_does_not_shorten_the_pause(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    async def late(*_args):
+        # Open-Meteo stood in for another place in the meantime.
+        hass.data[DOMAIN]["noaa_next"] = time.monotonic() + 600
+        raise TimeoutError
+
+    aioclient_mock.get(RECENT, side_effect=late)
+    for wait in (5, 0):
+        with pytest.raises(SeaTemperatureError):
+            await SeaTemperatureAPI(hass).find_sea_cell(54.9, 8.3)
+        freezer.tick(wait)
+    assert len(_urls(aioclient_mock, RECENT)) == 1
+
+
+async def test_a_slow_history_does_not_stop_the_readings(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(HISTORY, exc=TimeoutError())
+    aioclient_mock.get(RECENT, json=_month())
+    api = SeaTemperatureAPI(hass)
+    with pytest.raises(SeaTemperatureError):
+        await api.load_history(CELL, LATEST)
+    assert (await api.get_temperatures(CELL))["source"] is None
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_a_place_added_during_an_outage_cannot_be_added_again(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, taken: bool
+) -> None:
+    aioclient_mock.get(SEARCH, json=[SYLT])
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(re.compile(r"marine.*past_days=0"), json=_sea(9))
+    aioclient_mock.get(re.compile(r"marine.*past_days=30"), json=_sea())
+    entry = (await _add(hass, "Sylt"))["result"]
+    assert entry.unique_id == "54.88_8.29_sylt"
+    if taken:
+        # Two entries must never share an id.
+        MockConfigEntry(domain=DOMAIN, unique_id="54.875_8.375_sylt").add_to_hass(hass)
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(SEARCH, json=[SYLT])
+    aioclient_mock.get(re.compile(r"sst%5Blast-29:last%5D"), json=_month())
+    aioclient_mock.get(RECENT, json=CELLS)
+    aioclient_mock.get(HISTORY, json=_table())
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert CONF_SOURCE not in entry.data
+    assert entry.unique_id == ("54.88_8.29_sylt" if taken else "54.875_8.375_sylt")
+    assert (await _add(hass, "Sylt"))["reason"] == "already_configured"
 
 
 async def test_water_without_noaa(
@@ -1177,7 +1293,7 @@ async def test_an_older_entry_starts_without_noaa_and_returns_to_it(
     aioclient_mock.get(LEGACY_BASE_URL + PATH, text=LEGACY_PAGE)
     aioclient_mock.get(RECENT, status=503)
     aioclient_mock.get(re.compile(r"marine.*past_days=0"), json=_sea(9))
-    aioclient_mock.get(re.compile(r"marine.*past_days=29"), json=_sea())
+    aioclient_mock.get(re.compile(r"marine.*past_days=30"), json=_sea())
 
     entry = await _setup_legacy(hass)
 

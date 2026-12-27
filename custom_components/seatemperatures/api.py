@@ -68,6 +68,10 @@ NOAA_HISTORY_AT_ONCE = 1
 # Seconds NOAA is left alone after it could not be reached while Open-Meteo could.
 # Every place would otherwise wait for its own timeout.
 NOAA_PAUSE = 600
+# Seconds NOAA is skipped after a timeout: for the places already in the queue, as
+# Home Assistant's start would otherwise wait for one timeout after the other. Over
+# before a failed setup is retried, so that a slow network start is not an outage.
+NOAA_TIMEOUT_PAUSE = 3
 # How long NOAA's last readings stand in for new ones, before Open-Meteo does: it
 # measures differently, so the sensor should not jump with every short outage.
 NOAA_KEEP = timedelta(days=1)
@@ -267,12 +271,17 @@ def _nearest_outline(text: str, latitude: float, longitude: float) -> tuple[floa
 
 
 def _daily_means(times: list[str], values: list[float | None]) -> dict[date, float]:
-    """Return the mean of each day of an hourly Open-Meteo series, until now."""
-    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")
+    """Return the means of the last 30 times 24 hours of an hourly Open-Meteo series.
+
+    Not of calendar days: the few hours of a day that has just begun are colder or
+    warmer than a whole day, which would look like a change since yesterday.
+    """
+    now = datetime.now(UTC)
     days: dict[date, list[float]] = {}
     for hour, value in zip(times, values, strict=True):
-        if value is not None and hour <= now:
-            days.setdefault(date.fromisoformat(hour[:10]), []).append(value)
+        ago = (now - datetime.fromisoformat(hour).replace(tzinfo=UTC)).days
+        if value is not None and 0 <= ago < CHART_DAYS:
+            days.setdefault(now.date() - timedelta(days=ago), []).append(value)
     return {day: fmean(hours) for day, hours in days.items()}
 
 
@@ -337,9 +346,19 @@ class SeaTemperatureAPI:
         async with queue:
             if time.monotonic() < self.hass.data[DOMAIN].get("noaa_next", 0):
                 raise SeaTemperatureError("NOAA could not be reached a moment ago")
-            text = await self._get(
-                f"{ERDDAP_URL}/{dataset}.json?sst[{days}][0][{latitude}][{longitude}]"
-            )
+            try:
+                text = await self._get(
+                    f"{ERDDAP_URL}/{dataset}.json"
+                    f"?sst[{days}][0][{latitude}][{longitude}]"
+                )
+            except SeaTemperatureError as err:
+                # The history is slow by nature, which says nothing about readings.
+                if not history and isinstance(err.__cause__, TimeoutError):
+                    self.hass.data[DOMAIN]["noaa_next"] = max(
+                        self.hass.data[DOMAIN].get("noaa_next", 0),
+                        time.monotonic() + NOAA_TIMEOUT_PAUSE,
+                    )
+                raise
         try:
             return [
                 Reading(date.fromisoformat(day[:10]), lat, lon, float(sst))
@@ -569,7 +588,7 @@ class SeaTemperatureAPI:
             ) from err
         # The network is fine, so it is NOAA. An answer with an error is no timeout.
         if failed is not None and isinstance(
-            failed.__cause__, aiohttp.ClientConnectionError
+            failed.__cause__, (aiohttp.ClientConnectionError, TimeoutError)
         ):
             self.hass.data.setdefault(DOMAIN, {})["noaa_next"] = (
                 time.monotonic() + NOAA_PAUSE
@@ -583,13 +602,13 @@ class SeaTemperatureAPI:
         failed: SeaTemperatureError | None = None,
     ) -> dict[date, float]:
         """Return the daily means of the sea at an Open-Meteo point."""
-        (answer,) = await self._ask_sea([(latitude, longitude)], CHART_DAYS - 1, failed)
+        (answer,) = await self._ask_sea([(latitude, longitude)], CHART_DAYS, failed)
         days = _daily_means(answer["hourly"]["time"], answer["hourly"][SEA_SURFACE])
         # A stored point can lie between two cells after Open-Meteo moved its grid,
         # and get the empty one. NOAA's cells are left out: one may be a lake,
         # which must not become the sea beside it.
         if not days and failed is None:
-            answer = await self._ask_nearest_sea(latitude, longitude, CHART_DAYS - 1)
+            answer = await self._ask_nearest_sea(latitude, longitude, CHART_DAYS)
             if answer:
                 return _daily_means(
                     answer["hourly"]["time"], answer["hourly"][SEA_SURFACE]
@@ -841,7 +860,7 @@ class SeaTemperatureAPI:
         self, latitude: float, longitude: float
     ) -> dict[date, float]:
         """Return the daily means of an Open-Meteo point until now."""
-        (answer,) = await self._ask_model([(latitude, longitude)], CHART_DAYS - 1)
+        (answer,) = await self._ask_model([(latitude, longitude)], CHART_DAYS)
         days = _daily_means(
             answer["hourly"]["time"], answer["hourly"]["surface_temperature"]
         )
