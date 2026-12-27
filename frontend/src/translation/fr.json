@@ -5,12 +5,18 @@
     },
     "title": "Titre (Optionnel)",
     "places": "Lieux",
-    "show_trend": "Afficher les indicateurs de tendance (vs Hier)",
+    "show_trend": "Afficher la tendance",
+    "trend": "Tendance par rapport à",
+    "trend_options": {
+      "yesterday": "Hier",
+      "average": "Moyenne (10 dernières années)"
+    },
     "show_last_updated": "Afficher la dernière mise à jour",
     "show_stats": "Afficher les statistiques (Hier, La semaine dernière, Moy. 10 ans)",
     "show_chart": "Afficher le graphique historique (30j)",
     "show_country": "Ajouter le pays au nom du lieu",
     "show_bathing": "Afficher l'échelle de baignade",
+    "show_sea_state": "Afficher les vagues et le courant",
     "chart_smoothing": "Lissage du graphique",
     "chart_smoothing_options": {
       "smooth": "Lisse",
@@ -34,7 +40,32 @@
     "min": "Min",
     "max": "Max",
     "avg": "Moy",
+    "compared_with": "Par rapport à : {reference}",
     "chart_description": "Tendance sur 30 jours",
+    "ice": "Glace",
+    "ice_hint": "Glace sur l'eau",
+    "waves": "Vagues",
+    "waves_direction": {
+      "n": "du nord",
+      "ne": "du nord-est",
+      "e": "de l'est",
+      "se": "du sud-est",
+      "s": "du sud",
+      "sw": "du sud-ouest",
+      "w": "de l'ouest",
+      "nw": "du nord-ouest"
+    },
+    "current": "Courant",
+    "current_direction": {
+      "n": "vers le nord",
+      "ne": "vers le nord-est",
+      "e": "vers l'est",
+      "se": "vers le sud-est",
+      "s": "vers le sud",
+      "sw": "vers le sud-ouest",
+      "w": "vers l'ouest",
+      "nw": "vers le nord-ouest"
+    },
     "bathing": {
       "dangerous": "Dangereusement froide",
       "dangerous_hint": "Un choc thermique est probable.",

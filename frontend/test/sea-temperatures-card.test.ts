@@ -245,11 +245,11 @@ describe('SeaTemperaturesCard', () => {
 
     it('renders stats blocks strictly when show_stats is true or omitted', async () => {
       const cardEnabled = await setupCard({ show_stats: true });
-      expect(cardEnabled.shadowRoot?.querySelector('.stats-grid')).not.toBeNull();
+      expect(cardEnabled.shadowRoot?.querySelector('.values')).not.toBeNull();
       cardEnabled.remove();
 
       const cardDisabled = await setupCard({ show_stats: false });
-      expect(cardDisabled.shadowRoot?.querySelector('.stats-grid')).toBeNull();
+      expect(cardDisabled.shadowRoot?.querySelector('.values')).toBeNull();
       cardDisabled.remove();
     });
 
@@ -261,6 +261,127 @@ describe('SeaTemperaturesCard', () => {
       const cardEnabled = await setupCard({ show_bathing: true });
       expect(cardEnabled.shadowRoot?.querySelector('.bathing')).not.toBeNull();
       cardEnabled.remove();
+    });
+
+    it('compares with yesterday or the average, and says with which', async () => {
+      const show = async (config: object) => {
+        const card = await setupCard(config);
+        const own = card.hass.states['sensor.sea_temp_sensor'];
+        card.hass = {
+          ...card.hass,
+          language: 'en',
+          states: {
+            'sensor.sea_temp_sensor': {
+              ...own,
+              state: '22.5',
+              attributes: { ...own.attributes, yesterday: 22, average_avg: 23.8 },
+            },
+          },
+        } as HomeAssistant;
+        await card.updateComplete;
+        const trend = card.shadowRoot!.querySelector('.current-trend')!;
+        return [trend.textContent!.replace(/\s+/g, ' ').trim(), trend.getAttribute('title')];
+      };
+      expect(await show({})).toEqual(['↑ +0.5°C', 'Compared with: Yesterday']);
+      expect(await show({ trend: 'average' })).toEqual(['↓ -1.3°C', 'Compared with: 10-year avg']);
+    });
+
+    it('shows ice always, and waves and current of the place unless switched off', async () => {
+      const waves = 'sensor.beach_waves';
+      const current = 'sensor.beach_current';
+      const show = async (
+        config: object,
+        ice: boolean,
+        wave: { state?: string; direction?: number; flow?: string } = {},
+      ) => {
+        const card = await setupCard({ show_last_updated: true, ...config });
+        const base = card.hass;
+        const own = base.states['sensor.sea_temp_sensor'];
+        const hass = {
+          ...base,
+          language: 'en',
+          entities: {
+            ...base.entities,
+            [waves]: { entity_id: waves, device_id: 'device-1', platform: 'seatemperatures', translation_key: 'waves' },
+            [current]: { device_id: 'device-1', platform: 'seatemperatures', translation_key: 'current' },
+          },
+          states: {
+            'sensor.sea_temp_sensor': {
+              ...own,
+              attributes: { ...own.attributes, ice, source: 'NOAA', date: '2026-03-14' },
+            },
+            [waves]: {
+              entity_id: waves,
+              state: wave.state ?? '1.14',
+              attributes: { unit_of_measurement: 'm', direction: wave.direction, time: '2026-03-14T22:15:00+00:00' },
+            },
+            ...(wave.flow && {
+              [current]: {
+                entity_id: current,
+                state: wave.flow,
+                attributes: { unit_of_measurement: 'km/h', direction: 44 },
+              },
+            }),
+          },
+        } as unknown as HomeAssistant;
+        card.hass = hass;
+        await card.updateComplete;
+        const texts = () =>
+          [...card.shadowRoot!.querySelectorAll('.ice, .sea')].map((el) =>
+            [el.textContent, el.querySelector('[role=img]')?.getAttribute('aria-label') ?? '']
+              .join(' ')
+              .replace(/\s+/g, ' ')
+              .trim(),
+          );
+        return { card, hass, texts };
+      };
+
+      const { card, hass, texts } = await show({}, true, { direction: 102, flow: '7.3' });
+      expect(texts()).toEqual(['Ice on the water', 'Waves 1.1 m from the east', 'Current 7.3 km/h to the northeast']);
+      expect(card.shadowRoot!.querySelector('.last-updated')!.textContent!.trim()).toBe('Mar 14, 2026 · NOAA');
+
+      // They can be hours old, which only the tooltip says.
+      expect(card.shadowRoot!.querySelector('.sea')!.getAttribute('title')).toMatch(/Mar 1[45].*:15/);
+
+      // Both arrows point the way the water moves, though waves are named after where they come from.
+      const arrows = [...card.shadowRoot!.querySelectorAll('.sea .value ha-icon')].map((el) =>
+        el.getAttribute('style'),
+      );
+      expect(arrows).toEqual(['rotate: 282deg', 'rotate: 44deg']);
+
+      // The waves change on their own, between two temperatures.
+      card.hass = {
+        ...hass,
+        states: { ...hass.states, [waves]: { ...hass.states[waves], state: '2', attributes: { direction: 350 } } },
+      } as HomeAssistant;
+      await card.updateComplete;
+      expect(texts()[1]).toContain('2.0');
+      expect(texts()[1]).toContain('from the north');
+
+      expect((await show({ show_sea_state: false }, true)).texts()).toEqual(['Ice on the water']);
+      // With the scale, the ice is on it.
+      const frozen = await show({ show_sea_state: false, show_bathing: true }, true);
+      expect(frozen.texts()).toEqual([]);
+      expect(frozen.card.shadowRoot!.querySelector('.bathing-level')!.textContent).toBe('Ice on the water');
+      expect(frozen.card.shadowRoot!.querySelector('.ice-marker')).not.toBeNull();
+      expect(frozen.card.shadowRoot!.querySelector('.bathing-marker')).toBeNull();
+      expect((await show({}, false)).texts()).toEqual(['Waves 1.1 m']);
+      expect((await show({}, false, { state: 'unavailable' })).texts()).toEqual([]);
+      expect((await show({}, false, { state: 'unknown', flow: '0.0' })).texts()).toEqual(['Current 0.0 km/h']);
+    });
+
+    it('draws the scale from the same limits as the rating', async () => {
+      const card = await setupCard({ show_bathing: true });
+      const style = card.shadowRoot!.querySelector('.bathing-scale')!.getAttribute('style')!;
+      expect(style).toContain('#1a3fb8 0.0% 46.9%, #2f7df6 46.9% 65.6%, #41bdf5 65.6% 78.1%, #ff9800 78.1% 100.0%');
+    });
+
+    it('gives the reading the colour of its level', async () => {
+      const style = (card: SeaTemperaturesCard) =>
+        card.shadowRoot!.querySelector('.temp-value')!.getAttribute('style') ?? '';
+      // 22.5 °C is refreshing: light blue.
+      expect(style(await setupCard({ show_bathing: true }))).toContain('rgb(65, 189, 245)');
+      expect(style(await setupCard({}))).toContain('rgb(65, 189, 245)');
     });
 
     it.each([
@@ -409,7 +530,7 @@ describe('SeaTemperaturesCard', () => {
       [
         'number format',
         { locale: { language: 'en', number_format: 'decimal_comma' } },
-        '.stat-item:first-child .stat-value',
+        '.value-item:first-child .value',
         '20,5°C',
       ],
       ['device name', { devices: { 'device-1': { id: 'device-1', name: 'Renamed' } } }, '.place-name', 'Renamed'],
@@ -429,7 +550,6 @@ describe('SeaTemperaturesCard', () => {
       const cardEnabled = await setupCard({ show_trend: true });
 
       expect(cardEnabled.shadowRoot?.querySelector('.current-trend')).not.toBeNull();
-      expect(cardEnabled.shadowRoot?.querySelector('.current-trend.pos')).not.toBeNull();
       cardEnabled.remove();
 
       const cardDisabled = await setupCard({ show_trend: false });
@@ -630,28 +750,64 @@ describe('SeaTemperaturesCard', () => {
       }) as unknown as HomeAssistant;
 
     it('shows 30-day values while there is no 10-year average', async () => {
-      const show = async (attributes: Record<string, unknown>) => {
+      const show = async (attributes: Record<string, unknown>, numberFormat?: string) => {
         const state = stateWithLabels(['2026-03-11', '2026-03-12', '2026-03-13', '2026-03-14'], [20, 20, 20, 24]);
         const card = new SeaTemperaturesCard();
         card.setConfig({ type: 'custom:sea-temperatures-card', places: [{ device: 'device-1' }] });
-        card.hass = hassWith({ ...state, attributes: { ...state.attributes, ...attributes } });
+        const hass = hassWith({ ...state, attributes: { ...state.attributes, ...attributes } });
+        card.hass = numberFormat
+          ? ({ ...hass, locale: { language: 'en', number_format: numberFormat } } as HomeAssistant)
+          : hass;
         document.body.appendChild(card);
         await card.updateComplete;
         const texts = (selector: string) =>
           [...card.shadowRoot!.querySelectorAll(selector)].map((el) => el.textContent?.trim());
-        const result = { stats: texts('.stat-item span'), lines: texts('.ref-label') };
+        const result = { stats: texts('.value-item span'), lines: texts('.ref-label') };
         card.remove();
         return result;
       };
 
       expect(await show({})).toEqual({
-        stats: ['30-Day Avg', '21°C'],
+        stats: ['30-day avg', '21.0°C'],
         lines: ['Min 20.0°C', 'Max 24.0°C', 'Avg 21.0°C'],
       });
+      // Rounded here: the number format "none" shows a value as it is.
+      expect(
+        (
+          await show(
+            { charts: { last_thirty: { labels: ['2026-03-11', '2026-03-12', '2026-03-13'], series: [20, 20, 21] } } },
+            'none',
+          )
+        ).stats[1],
+      ).toBe('20.33°C');
+      // Too close together for three labels.
+      expect((await show({ average_min: 9.8, average_max: 10.4, average_avg: 10 })).lines).toEqual([
+        'Min 9.8°C',
+        'Max 10.4°C',
+      ]);
       expect(await show({ average_min: 17, average_max: 25, average_avg: 22 })).toEqual({
-        stats: ['10-Year Avg', '22°C'],
+        stats: ['10-year avg', '22.0°C'],
         lines: ['Min 17.0°C', 'Max 25.0°C', 'Avg 22.0°C'],
       });
+    });
+
+    it('colours the chart by temperature, not by how unusual it is', async () => {
+      const top = async (series: number[], unit = '°C') => {
+        const state = stateWithLabels(['2026-03-11', '2026-03-12', '2026-03-13'], series);
+        const card = new SeaTemperaturesCard();
+        card.setConfig({ type: 'custom:sea-temperatures-card', places: [{ device: 'device-1' }] });
+        card.hass = hassWith({ ...state, attributes: { ...state.attributes, unit_of_measurement: unit } });
+        document.body.appendChild(card);
+        await card.updateComplete;
+        const color = card.shadowRoot!.querySelector('stop')!.getAttribute('stop-color');
+        card.remove();
+        return color;
+      };
+      const [darkBlue, red] = ['rgb(26, 63, 184)', 'rgb(219, 68, 55)'];
+      expect(await top([0.5, 1, 3.2])).toBe(darkBlue);
+      expect(await top([0.5, 1, 3.2], '°F')).toBe(darkBlue);
+      expect(await top([28, 29, 30])).toBe(red);
+      expect(await top([28, 29, 30], '°F')).toBe(red);
     });
 
     it('recomputes the series when the charts attribute changes', async () => {

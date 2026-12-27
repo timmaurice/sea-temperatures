@@ -1,5 +1,5 @@
-$min-color: #41bdf5;
-$max-color: #ff9800;
+$ice-color: #b3e5fc;
+$ice-text-color: #01579b;
 
 :host {
   display: block;
@@ -29,7 +29,6 @@ $max-color: #ff9800;
   .chart-container {
     margin-top: 16px;
     width: 100%;
-    height: 120px;
     background: rgba(var(--rgb-primary-color, 0, 119, 190), 0.03);
     border-radius: 8px;
     overflow: hidden;
@@ -41,19 +40,14 @@ $max-color: #ff9800;
     display: block;
   }
 
+  // Neutral: orange for the high of an icy lake would look like warm water.
   .ref-line {
+    stroke: var(--secondary-text-color);
     stroke-dasharray: 4, 4;
     stroke-width: 1;
     opacity: 0.5;
 
-    &.min {
-      stroke: $min-color;
-    }
-    &.max {
-      stroke: $max-color;
-    }
     &.avg {
-      stroke: var(--primary-color, #0077be);
       stroke-dasharray: none;
       opacity: 0.3;
     }
@@ -155,6 +149,22 @@ $max-color: #ff9800;
   font-size: 0.85rem;
 }
 
+// Without the scale, which has its own sign for ice.
+.ice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 2px 10px 2px 6px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: $ice-color;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: $ice-text-color;
+  --mdc-icon-size: 18px;
+}
+
 .bathing-level {
   font-weight: 600;
   color: var(--primary-text-color);
@@ -164,13 +174,12 @@ $max-color: #ff9800;
   color: var(--secondary-text-color);
 }
 
-// The colours change at 15, 21 and 25 on a scale from 0 to 32 °C.
+// Its colours come with the limits, from BATHING_LEVELS.
 .bathing-scale {
   position: relative;
   height: 8px;
   margin: 10px 0 22px;
   border-radius: 4px;
-  background: linear-gradient(to right, #1a3fb8 46.9%, #2f7df6 46.9% 65.6%, $min-color 65.6% 78.1%, $max-color 78.1%);
 }
 
 .bathing-marker {
@@ -185,6 +194,23 @@ $max-color: #ff9800;
   transform: translateX(-50%);
 }
 
+// A frozen water has its snowflake on the scale.
+.ice-marker {
+  position: absolute;
+  top: -8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: $ice-color;
+  color: $ice-text-color;
+  box-shadow: 0 0 0 2px var(--card-background-color, #fff);
+  transform: translateX(-50%);
+  --mdc-icon-size: 16px;
+}
+
 .bathing-limit {
   position: absolute;
   top: 12px;
@@ -193,57 +219,76 @@ $max-color: #ff9800;
   transform: translateX(-50%);
 }
 
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.stat-item {
+// One style for every name and value, at every width.
+.values {
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+// Without the chart beside them, a wide row would tear a name and its value apart.
+@container sea-temperatures-card (min-width: 400px) {
+  .details:not(.beside) .values {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 32px;
+  }
+}
+
+.value-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 8px;
+}
+
+.bathing + .details {
+  // Not a margin: it would collapse with that of the scale.
+  padding-top: 10px;
+}
+
+.details.beside {
+  display: grid;
+  // As in the card: VALUES_WIDTH and DETAILS_GAP.
+  grid-template-columns: 220px 1fr;
   align-items: center;
-  background: var(--card-background-color);
-  padding: 8px;
-  border-radius: 8px;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+  gap: 24px;
+
+  .chart-container {
+    margin-top: 0;
+  }
 }
 
-.stat-label {
-  font-size: 0.75rem;
-  text-transform: uppercase;
+.value-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  --mdc-icon-size: 18px;
   color: var(--secondary-text-color);
-  margin-bottom: 4px;
 }
 
-.stat-value {
-  font-size: 0.9rem;
+.value {
+  // To the right also where it is on a line of its own.
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 600;
-}
+  white-space: nowrap;
+  --mdc-icon-size: 14px;
 
-.stat-delta {
-  font-size: 0.75rem;
-  font-weight: 500;
-  margin-top: 2px;
-
-  &.pos {
-    color: var(--success-color, #4caf50);
-  }
-
-  &.neg {
-    color: var(--error-color, #db4437);
-  }
-
-  &.neu {
+  ha-icon {
     color: var(--secondary-text-color);
   }
 }
 
 .current-trend {
   font-size: 1rem;
+  font-weight: 500;
   margin-left: 8px;
-  margin-top: 0;
+  // Without a change. Otherwise it is red for warmer and blue for colder, see trendColor.
+  color: var(--secondary-text-color);
 }
 
 // A place that could not be resolved says so here instead of leaving a blank row.
@@ -268,16 +313,6 @@ $max-color: #ff9800;
   font-weight: 500;
   fill: var(--secondary-text-color);
   dominant-baseline: middle;
-
-  &.min {
-    fill: $min-color;
-  }
-  &.max {
-    fill: $max-color;
-  }
-  &.avg {
-    fill: var(--primary-color, #0077be);
-  }
 }
 
 .axis-label {
@@ -290,14 +325,10 @@ $max-color: #ff9800;
   filter: drop-shadow(0 1px 2px rgba(var(--rgb-primary-color, 0, 119, 190), 0.3));
 }
 
+// Rings, to tell the coldest and the warmest day from the latest one.
 .extrema-dot {
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.2));
-  &.min {
-    fill: $min-color;
-  }
-  &.max {
-    fill: $max-color;
-  }
+  fill: var(--card-background-color, #fff);
+  stroke-width: 1.5;
 }
 
 .hover-group {
@@ -314,7 +345,6 @@ $max-color: #ff9800;
 
 .hover-point {
   fill: var(--card-background-color);
-  stroke: var(--primary-color, #0077be);
   stroke-width: 2;
 }
 
@@ -352,6 +382,10 @@ ha-card.narrow {
   .place-row {
     padding-bottom: 12px;
 
+    &:last-child {
+      padding-bottom: 0;
+    }
+
     .chart-container {
       margin-top: 12px;
     }
@@ -377,29 +411,7 @@ ha-card.narrow {
     font-size: 1.6rem;
   }
 
-  .stats-grid {
-    gap: 6px;
-    margin-top: 6px;
-  }
-
-  .stat-item {
-    padding: 6px 4px;
-    border-radius: 6px;
-  }
-
-  .stat-label {
-    font-size: 0.65rem;
-    margin-bottom: 2px;
-  }
-
-  .stat-value {
-    font-size: 0.8rem;
-  }
-
-  .ref-label {
-    font-size: 7px;
-  }
-
+  .ref-label,
   .axis-label {
     font-size: 7px;
   }
@@ -409,7 +421,7 @@ ha-card.narrow {
 // Everything above ~220px keeps the layout it had; below it the name column and
 // the reading no longer fit side by side, so the header wraps (the reading goes
 // under the name instead of the name being squeezed into a column one letter
-// wide) and the stat tiles drop onto a second row instead of overflowing.
+// wide).
 @container sea-temperatures-card (max-width: 220px) {
   .place-header {
     flex-wrap: wrap;
@@ -434,11 +446,6 @@ ha-card.narrow {
     margin-bottom: 12px;
   }
 
-  // `auto-fill` keeps the tiles where they were wherever they still fit.
-  .stats-grid {
-    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
-  }
-
   .temp-value {
     font-size: 1.6rem;
   }
@@ -450,5 +457,10 @@ ha-card.narrow {
     flex: 0 1 auto;
     flex-wrap: wrap;
     white-space: normal;
+  }
+
+  // The names and values need the room.
+  .value-label ha-icon {
+    display: none;
   }
 }

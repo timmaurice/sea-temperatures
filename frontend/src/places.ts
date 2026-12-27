@@ -1,16 +1,40 @@
+import { scaleLinear } from 'd3-scale';
 import { HassEntity, HomeAssistant, PlaceConfig, SeaTemperaturesCardConfig } from './types.js';
 import { EntityProblem, resolveEntity } from './entity-resolution.js';
 import { isNumeric } from './format.js';
 
 // Bathing levels by their lower limit in °C. Cold shock is likely below 15 °C, and
 // breathing is affected up to about 25 °C (RNLI, National Center for Cold Water Safety).
-// The colours are those of the scale in card.styles.scss.
 export const BATHING_LEVELS = [
   { key: 'warm', from: 25, color: '#ff9800' },
   { key: 'cool', from: 21, color: '#41bdf5' },
   { key: 'cold', from: 15, color: '#2f7df6' },
   { key: 'dangerous', from: -Infinity, color: '#1a3fb8' },
 ];
+const [WARM, COOL, COLD, DANGEROUS] = BATHING_LEVELS;
+
+/**
+ * The colour of water by its temperature in °C, for every number and the chart: that of the bathing scale, but gradual
+ * and red for hot water. Pale yellow lies between blue and orange, which would mix to a muddy green.
+ */
+export const waterColor = scaleLinear<string>()
+  .domain([5, COLD.from, COOL.from, 23.5, 24.2, 25.5, 27, 29])
+  .range([DANGEROUS.color, COLD.color, COOL.color, COOL.color, '#ffe082', '#ffb74d', WARM.color, '#db4437'])
+  .clamp(true);
+
+/** The colour of a place's reading, or undefined without one. */
+export function placeColor(place: SeaTemperatureData): string | undefined {
+  return isNumeric(place.temperature) ? waterColor(toCelsius(Number(place.temperature), place.unit)) : undefined;
+}
+
+export interface SeaReading {
+  value: number;
+  unit: string;
+  /** In degrees: where waves come from, and where a current goes. */
+  direction?: number;
+  /** When it was like this: up to a day ago, depending on the interval the user chose. */
+  time?: string;
+}
 
 export interface SeaTemperatureData {
   name: string;
@@ -21,9 +45,20 @@ export interface SeaTemperatureData {
   yesterday?: string;
   last_week?: string;
   date?: string;
+  /** Where the reading comes from. */
+  source?: string;
+  /** The source reports ice on the water. */
+  ice?: boolean;
+  /** The sea at this moment, where a model covers it. */
+  waves?: SeaReading;
+  current?: SeaReading;
+  /** The entities of those two, also while they have no reading. */
+  sea_entities?: string[];
   average_min?: string;
   average_max?: string;
   average_avg?: string;
+  /** Mean of the last 30 days. */
+  month_avg?: string;
   unit?: string;
   entity_id: string;
   unavailable: boolean;
@@ -35,6 +70,50 @@ export interface SeaTemperatureData {
 export function fromCelsius(celsius: number, unit?: string): number {
   if (unit === '°F' || unit === 'F') return Math.round((celsius * 1.8 + 32) * 100) / 100;
   return unit === 'K' ? Math.round((celsius + 273.15) * 100) / 100 : celsius;
+}
+
+type SeaStateEntities = { waves?: string; current?: string };
+
+/** The sensors for waves and current of each device. The registry only changes when an entity does. */
+const seaStateOfRegistry = new WeakMap<object, Map<string, SeaStateEntities>>();
+
+function seaStateEntities(hass: HomeAssistant, deviceId: string | undefined): SeaStateEntities {
+  let devices = seaStateOfRegistry.get(hass.entities);
+  if (!devices) {
+    devices = new Map();
+    for (const [id, { platform, device_id: device, translation_key: key }] of Object.entries(hass.entities)) {
+      if (platform !== 'seatemperatures' || !device || (key !== 'waves' && key !== 'current')) continue;
+      devices.set(device, { ...devices.get(device), [key]: id });
+    }
+    seaStateOfRegistry.set(hass.entities, devices);
+  }
+  return (deviceId && devices.get(deviceId)) || {};
+}
+
+function seaReading(entity: HassEntity | undefined): SeaReading | undefined {
+  if (!entity || !isNumeric(entity.state)) return undefined;
+  const { unit_of_measurement: unit, direction, time } = entity.attributes;
+  return {
+    value: Number(entity.state),
+    unit: unit ?? '',
+    direction: isNumeric(direction) ? Number(direction) : undefined,
+    time: time ? String(time) : undefined,
+  };
+}
+
+/** The mean of the 30-day series in °C, or undefined for less than two days. */
+function monthMean(charts: unknown): number | undefined {
+  const series = (charts as { last_thirty?: { series?: unknown } } | undefined)?.last_thirty?.series;
+  const values = Array.isArray(series) ? series.filter(isNumeric).map(Number) : [];
+  return values.length < 2
+    ? undefined
+    : Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 100) / 100;
+}
+
+/** Tells the temperature of a place from its waves and current. */
+export function isTemperature(entity: HassEntity): boolean {
+  const { device_class: deviceClass, unit_of_measurement: unit } = entity.attributes;
+  return deviceClass === 'temperature' || unit === '°C' || unit === '°F';
 }
 
 /** A sensor that reports a number and carries this integration's own attributes. */
@@ -101,13 +180,11 @@ export function computePlaces(
 
       // Find the main temperature sensor:
       // 1. Prioritize entity with 'yesterday' attribute (main sensor)
-      // 2. Then by unit of measurement
+      // 2. Then by device class or unit: without a reading it has no other attributes
       // 3. Fallback to first sensor
       tempEntity =
         deviceEntities.find((e) => e.attributes.yesterday !== undefined) ||
-        deviceEntities.find(
-          (e) => e.attributes.unit_of_measurement === '°C' || e.attributes.unit_of_measurement === '°F',
-        ) ||
+        deviceEntities.find(isTemperature) ||
         deviceEntities[0];
     }
 
@@ -116,6 +193,12 @@ export function computePlaces(
       const resolved = resolveEntity(hass, tempEntity.entity_id, { domain: 'sensor', numeric: true });
       if (!resolved.ok && resolved.reason !== 'unavailable') {
         places.push(problemPlace(tempEntity.entity_id, customName, resolved.reason));
+        return;
+      }
+      // Waves or a current are numbers too, and would be rated as ice-cold water.
+      const { device_class: deviceClass } = tempEntity.attributes;
+      if (deviceClass && deviceClass !== 'temperature') {
+        places.push(problemPlace(tempEntity.entity_id, customName, 'not_numeric'));
         return;
       }
 
@@ -129,6 +212,8 @@ export function computePlaces(
         return String(fromCelsius(parseFloat(String(val)), attr.unit_of_measurement));
       };
 
+      const sea = seaStateEntities(hass, deviceId);
+
       places.push({
         name,
         short_name: customName || device?.name_by_user || String(attr.place || name),
@@ -141,9 +226,15 @@ export function computePlaces(
         yesterday: convert(attr.yesterday),
         last_week: convert(attr.last_week),
         date: attr.date ? String(attr.date) : undefined,
+        source: attr.source ? String(attr.source) : undefined,
+        ice: attr.ice === true,
+        waves: seaReading(hass.states[sea.waves ?? '']),
+        current: seaReading(hass.states[sea.current ?? '']),
+        sea_entities: Object.values(sea),
         average_min: convert(attr.average_min),
         average_max: convert(attr.average_max),
         average_avg: convert(attr.average_avg),
+        month_avg: convert(monthMean(attr.charts)),
         unit: attr.unit_of_measurement || '°C',
         entity_id: tempEntity.entity_id,
         unavailable: isUnavailable,
@@ -180,22 +271,45 @@ export function computePlaces(
   return places;
 }
 
-export function toCelsius(place: SeaTemperatureData): number {
-  const value = Number(place.temperature);
+export function toCelsius(value: number, unit?: string): number {
   // Rounded: 69.8 °F would come out as 20.999999999999996 and miss the limit at 21.
-  if (place.unit === '°F' || place.unit === 'F') return Math.round((value - 32) / 0.018) / 100;
-  return place.unit === 'K' ? Math.round((value - 273.15) * 100) / 100 : value;
+  if (unit === '°F' || unit === 'F') return Math.round((value - 32) / 0.018) / 100;
+  return unit === 'K' ? Math.round((value - 273.15) * 100) / 100 : value;
 }
 
 /** How the water feels for a swim, or undefined without a reading. */
 export function bathingLevel(place: SeaTemperatureData): (typeof BATHING_LEVELS)[number] | undefined {
   if (!isNumeric(place.temperature)) return undefined;
-  const celsius = toCelsius(place);
+  const celsius = toCelsius(Number(place.temperature), place.unit);
   return BATHING_LEVELS.find(({ from }) => celsius >= from);
 }
 
-/** The change since yesterday to a tenth of a degree, or undefined when either reading is missing. */
-export function trendDelta(current: string, yesterday: string | undefined): number | undefined {
-  const delta = parseFloat(current) - parseFloat(yesterday ?? '');
-  return isNaN(delta) ? undefined : Math.round(delta * 10) / 10;
+/**
+ * The difference to yesterday or to the average, to a tenth of a degree, and the text key of what it is compared with.
+ * Open-Meteo has no ten years of history, so its average is that of the last 30 days. For the other sources that history
+ * is still loading: comparing with 30 days until then could show the opposite.
+ */
+export function trendOf(
+  place: SeaTemperatureData,
+  trend: SeaTemperaturesCardConfig['trend'] = 'yesterday',
+): { delta: number; reference: string } | undefined {
+  const [reference, value] =
+    trend !== 'average'
+      ? ['card.yesterday', place.yesterday]
+      : place.average_avg !== undefined
+        ? ['card.average_avg', place.average_avg]
+        : ['card.month_avg', place.source === 'NOAA' || place.source === 'Alplakes' ? undefined : place.month_avg];
+  const delta = parseFloat(place.temperature) - parseFloat(value ?? '');
+  return isNaN(delta) ? undefined : { delta: Math.round(delta * 10) / 10, reference };
+}
+
+/**
+ * Red for warmer and blue for colder, the stronger the larger the difference; no colour without one.
+ * From one day to the next, a degree is as much as three are against the average.
+ */
+export function trendColor(delta: number, trend: SeaTemperaturesCardConfig['trend'] = 'yesterday'): string | undefined {
+  if (!delta) return undefined;
+  const share = Math.min(1, Math.abs(delta) / (trend === 'average' ? 3 : 1));
+  const color = delta > 0 ? 'var(--error-color, #db4437)' : 'var(--info-color, #039be5)';
+  return `color-mix(in srgb, ${color} ${Math.round(40 + 60 * share)}%, var(--secondary-text-color))`;
 }

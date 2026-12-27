@@ -72,7 +72,7 @@ describe(TILE, () => {
     expect(text(el, '.reading')).toBe('4.4°');
     expect(text(el, '.name')).toBe('Sylt');
     expect(texts(el, '.fact')).toEqual(['Dangerously cold', '↓ 0.3°C']);
-    expect($(el, '.row')!.getAttribute('style')).toBe('--water-color: #1a3fb8');
+    expect($(el, '.row')!.getAttribute('style')).toBe('--water-color: rgb(26, 63, 184)');
     expect($(el, 'button')!.getAttribute('aria-label')).toBe('Sylt: 4.4°C, Dangerously cold, ↓ 0.3°C');
   });
 
@@ -107,6 +107,65 @@ describe(TILE, () => {
     expect(texts(await mount(TILE), '.name')).toEqual(['Corfu', 'Sylt']);
     const el = await mount(TILE, { places: [SYLT, { device: 'corfu', name: 'Holiday' }] });
     expect(texts(el, '.name')).toEqual(['Sylt', 'Holiday']);
+  });
+
+  it('compares with the average if wanted: of ten years, or else of the last 30 days', async () => {
+    const card = { trend: 'average' };
+    const charts = { last_thirty: { labels: ['2026-03-13', '2026-03-14'], series: [15, 16] } };
+    const show = async (attributes: object, config: object = { card }) =>
+      texts(await mount(TILE, { places: [CORFU], ...config }, makeHass({ [CORFU]: { attributes } })), '.fact')[1];
+    expect(await show({ average_avg: 18.2, charts })).toBe('↓ 1.2°C');
+    expect(await show({ charts })).toBe('↑ 1.5°C');
+    expect(await show({ charts, source: 'Open-Meteo' })).toBe('↑ 1.5°C');
+    // Their ten years are still loading, and could say the opposite.
+    expect(await show({ charts, source: 'NOAA' })).toBeUndefined();
+    expect(await show({ charts, source: 'Alplakes' })).toBeUndefined();
+    expect(await show({})).toBeUndefined();
+    expect(await show({ average_avg: 18.2, charts }, {})).toBe('→ 0.0°C');
+  });
+
+  it('colours a change by its direction and size', async () => {
+    const color = async (yesterday: number) => {
+      const el = await mount(TILE, { places: [CORFU] }, makeHass({ [CORFU]: { attributes: { yesterday } } }));
+      return el.shadowRoot!.querySelectorAll('.fact')[1].querySelector('span')!.getAttribute('style');
+    };
+    expect(await color(16.5)).toContain('--error-color, #db4437) 70%');
+    expect(await color(12)).toContain('--error-color, #db4437) 100%');
+    expect(await color(17.5)).toContain('--info-color, #039be5) 70%');
+    expect(await color(17)).toBeNull();
+  });
+
+  it('says first that there is ice', async () => {
+    const el = await mount(TILE, { places: [SYLT] }, makeHass({ [SYLT]: { state: '0.2', attributes: { ice: true } } }));
+    expect(texts(el, '.fact').slice(0, 2)).toEqual(['Ice', 'Dangerously cold']);
+    expect($(el, 'button')!.getAttribute('aria-label')).toContain('Ice');
+    expect($(el, '.reading .ice')).not.toBeNull();
+  });
+
+  it('leaves out the waves and current of a place', async () => {
+    const waves = 'sensor.seatemperatures_corfu_waves';
+    const hass = makeHass();
+    hass.states[waves] = {
+      ...hass.states[CORFU],
+      entity_id: waves,
+      state: '1.2',
+      attributes: { unit_of_measurement: 'm', device_class: 'distance' },
+    };
+    hass.entities[waves] = { entity_id: waves, platform: 'seatemperatures', device_id: 'corfu' };
+    expect(texts(await mount(TILE, {}, hass), '.name')).toEqual(['Corfu', 'Sylt']);
+    // Without a reading, the temperature only has its unit left.
+    hass.states = { [waves]: hass.states[waves], [CORFU]: { ...hass.states[CORFU], state: 'unavailable' } };
+    hass.states[CORFU].attributes = { unit_of_measurement: '°C', device_class: 'temperature' };
+    const el = await mount(TILE, { places: ['corfu'] }, hass);
+    expect(texts(el, '.fact')).toEqual(['No data']);
+
+    // Picked by hand, it is no temperature either.
+    const picked = await mount(TILE, { places: [waves] }, hass);
+    expect($(picked, '.hint-text')!.title).toBe(`${waves} does not report a temperature.`);
+
+    const suggest = window.customCards!.find((card) => card.type === 'sea-temperatures-card')!.getEntitySuggestion!;
+    expect(suggest(hass, waves)).toBeNull();
+    expect(suggest(hass, CORFU)).not.toBeNull();
   });
 
   it('leaves area and country to the tooltip, but keeps a name the user gave', async () => {

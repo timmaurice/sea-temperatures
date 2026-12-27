@@ -34,8 +34,6 @@ button {
 }
 
 .fact {
-  display: flex;
-  align-items: center;
   max-width: 100%;
 
   & + &::before {
@@ -86,6 +84,7 @@ ha-card {
 
 // The reading on a disc in its bathing colour, where a tile has its icon.
 .reading {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -100,6 +99,29 @@ ha-card {
   font-weight: 700;
   white-space: nowrap;
   --mdc-icon-size: 20px;
+}
+
+// Like the badge of a tile's icon, but at the bottom: at the top it would cover the degree sign.
+.ice {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #b3e5fc;
+  color: #01579b;
+  box-shadow: 0 0 0 2px var(--card-background-color, #fff);
+  --mdc-icon-size: 12px;
+}
+
+// Centred by the digits: not by the line, which has room below them, and only half by the light degree sign.
+.value {
+  text-box: trim-both cap alphabetic;
+  margin-inline-start: 2px;
 }
 
 // Sized like Home Assistant's own entity badge.
@@ -134,9 +156,16 @@ ha-card {
     padding: 0 5px;
     box-sizing: border-box;
     border-radius: 13px;
+    gap: 3px;
     margin-inline-start: -3px;
     font-size: 11px;
     --mdc-icon-size: 16px;
+  }
+
+  // Beside the number, which it would cover on this small pill.
+  .ice {
+    position: static;
+    box-shadow: none;
   }
 
   &:focus-visible {

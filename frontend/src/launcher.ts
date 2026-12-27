@@ -8,10 +8,19 @@ import {
   PlaceConfig,
   SeaTemperaturesCardConfig,
 } from './types.js';
-import { DEFAULTS, withoutDefaults } from './editor.js';
+import { DEFAULTS, TREND, choice, withoutDefaults } from './editor.js';
 import { formatNumber, isNumeric } from './format.js';
 import { localize } from './localize.js';
-import { SeaTemperatureData, bathingLevel, computePlaces, isSuitablePlace, trendDelta } from './places.js';
+import {
+  SeaTemperatureData,
+  bathingLevel,
+  computePlaces,
+  isSuitablePlace,
+  isTemperature,
+  placeColor,
+  trendColor,
+  trendOf,
+} from './places.js';
 import { fireEvent } from './utils.js';
 import styles from './styles/launcher.styles.scss';
 
@@ -40,10 +49,11 @@ declare global {
   }
 }
 
-/** Every place of this integration, by name. */
+/** Every place of this integration, by name; a place at the sea has sensors for waves and current as well. */
 function allPlaces(hass: HomeAssistant | undefined): string[] {
   return Object.keys(hass?.states ?? {})
     .filter((id) => id.startsWith('sensor.') && hass?.entities?.[id]?.platform === 'seatemperatures')
+    .filter((id) => isTemperature(hass!.states[id]))
     .sort();
 }
 
@@ -103,16 +113,20 @@ abstract class SeaTemperaturesLauncher extends LitElement {
     return html`<span class="hint-text" title=${full} aria-label=${full} role="note">${short}</span>`;
   }
 
-  /** How the water feels and the change since yesterday, or that there is no reading. */
-  private _facts(place: SeaTemperatureData): string[] {
+  /** How the water feels and the change since yesterday or from the average, or that there is no reading. */
+  private _facts(place: SeaTemperatureData): { text: string; color?: string }[] {
     const level = bathingLevel(place);
-    if (!level) return [localize(this.hass, 'launcher.no_data')];
-    const delta = trendDelta(place.temperature, place.yesterday);
+    if (!level) return [{ text: localize(this.hass, 'launcher.no_data') }];
+    const trend = this._config?.card?.trend;
+    const delta = trendOf(place, trend)?.delta;
     const arrow = delta ? (delta > 0 ? '↑' : '↓') : '→';
-    // The rating comes first: what does not fit into a narrow row is left out.
+    // What matters most comes first: what does not fit into a narrow row is left out.
     return [
-      localize(this.hass, `card.bathing.${level.key}`),
-      ...(delta === undefined ? [] : [`${arrow} ${this._degrees(Math.abs(delta))}${place.unit}`]),
+      ...(place.ice ? [{ text: localize(this.hass, 'card.ice') }] : []),
+      { text: localize(this.hass, `card.bathing.${level.key}`) },
+      ...(delta === undefined
+        ? []
+        : [{ text: `${arrow} ${this._degrees(Math.abs(delta))}${place.unit}`, color: trendColor(delta, trend) }]),
     ];
   }
 
@@ -120,7 +134,7 @@ abstract class SeaTemperaturesLauncher extends LitElement {
     return formatNumber(value, this.hass, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   }
 
-  /** A place as a button: the reading on a disc in its bathing colour, the name and the facts. */
+  /** A place as a button: the reading on a disc in the colour of the water, the name and the facts. */
   protected _renderPlace(
     config: PlaceConfig,
     place: SeaTemperatureData,
@@ -130,8 +144,8 @@ abstract class SeaTemperaturesLauncher extends LitElement {
     const hasReading = isNumeric(place.temperature);
     const value = Number(place.temperature);
     const reading = hasReading ? [`${this._degrees(value)}${place.unit}`] : [];
-    const label = `${place.name}: ${[...reading, ...facts].join(', ')}`;
-    const color = bathingLevel(place)?.color;
+    const label = `${place.name}: ${[...reading, ...facts.map(({ text }) => text)].join(', ')}`;
+    const color = placeColor(place);
     return html`<button
       class=${kind}
       style=${color ? `--water-color: ${color}` : nothing}
@@ -141,11 +155,11 @@ abstract class SeaTemperaturesLauncher extends LitElement {
       @click=${() => this._open(config, place.name)}
     >
       <span class="reading"
-        >${hasReading ? `${this._degrees(value)}°` : html`<ha-icon icon="mdi:waves"></ha-icon>`}</span
+        >${hasReading ? html`<span class="value">${this._degrees(value)}°</span>` : html`<ha-icon icon="mdi:waves"></ha-icon>`}${place.ice ? html`<ha-icon class="ice" icon="mdi:snowflake"></ha-icon>` : nothing}</span
       >
       <span class="info"
         >${showName ? html`<span class="name">${place.short_name}</span>` : nothing}<span class="facts"
-          >${facts.map((fact) => html`<span class="fact">${fact}</span>`)}</span
+          >${facts.map(({ text, color }) => html`<span class="fact"><span style=${color ? `color: ${color}` : nothing}>${text}</span></span>`)}</span
         ></span
       >
     </button>`;
@@ -288,16 +302,20 @@ abstract class SeaTemperaturesLauncherEditor extends LitElement implements Lovel
 
   public schema(): Record<string, unknown>[] {
     const filter = [{ integration: 'seatemperatures' }];
+    const entityFilter = [{ integration: 'seatemperatures', device_class: 'temperature' }];
     const { place, places } = this._config ?? {};
     const own = this._badge
       ? [
-          { name: 'place', selector: !place || isEntity(place) ? { entity: { filter } } : { device: { filter } } },
+          {
+            name: 'place',
+            selector: !place || isEntity(place) ? { entity: { filter: entityFilter } } : { device: { filter } },
+          },
           { name: 'name', selector: { text: {} } },
           { name: 'show_name', selector: { boolean: {} } },
         ]
       : // The picker only knows entities; devices and own names stay as written in YAML.
         (places ?? []).every(isEntity)
-        ? [{ name: 'places', selector: { entity: { multiple: true, reorder: true, filter } } }]
+        ? [{ name: 'places', selector: { entity: { multiple: true, reorder: true, filter: entityFilter } } }]
         : [];
     return [
       ...own,
@@ -306,7 +324,7 @@ abstract class SeaTemperaturesLauncherEditor extends LitElement implements Lovel
         name: 'card',
         title: localize(this.hass, 'launcher.editor.card'),
         icon: 'mdi:arrow-expand-all',
-        schema: CARD_TOGGLES.map((name) => ({ name, selector: { boolean: {} } })),
+        schema: [choice(this.hass, ...TREND), ...CARD_TOGGLES.map((name) => ({ name, selector: { boolean: {} } }))],
       },
     ];
   }

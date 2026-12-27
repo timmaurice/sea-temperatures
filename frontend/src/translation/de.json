@@ -5,12 +5,18 @@
     },
     "title": "Titel (Optional)",
     "places": "Orte",
-    "show_trend": "Zeige Trend-Indikatoren (vs Gestern)",
+    "show_trend": "Trend anzeigen",
+    "trend": "Trend im Vergleich zu",
+    "trend_options": {
+      "yesterday": "Gestern",
+      "average": "Durchschnitt (letzte 10 Jahre)"
+    },
     "show_last_updated": "Zuletzt aktualisiert anzeigen",
     "show_stats": "Statistiken anzeigen (Gestern, Letzte Woche, 10-Jahres-Ø)",
     "show_chart": "Historisches Diagramm anzeigen (30t)",
     "show_country": "Land an den Ortsnamen anhängen",
     "show_bathing": "Bade-Skala anzeigen",
+    "show_sea_state": "Wellen und Strömung anzeigen",
     "chart_smoothing": "Kurvenglättung",
     "chart_smoothing_options": {
       "smooth": "Weich",
@@ -34,7 +40,32 @@
     "min": "Min",
     "max": "Max",
     "avg": "Ø",
+    "compared_with": "Im Vergleich zu: {reference}",
     "chart_description": "30-Tage-Trend",
+    "ice": "Eis",
+    "ice_hint": "Eis auf dem Wasser",
+    "waves": "Wellen",
+    "waves_direction": {
+      "n": "aus Norden",
+      "ne": "aus Nordosten",
+      "e": "aus Osten",
+      "se": "aus Südosten",
+      "s": "aus Süden",
+      "sw": "aus Südwesten",
+      "w": "aus Westen",
+      "nw": "aus Nordwesten"
+    },
+    "current": "Strömung",
+    "current_direction": {
+      "n": "nach Norden",
+      "ne": "nach Nordosten",
+      "e": "nach Osten",
+      "se": "nach Südosten",
+      "s": "nach Süden",
+      "sw": "nach Südwesten",
+      "w": "nach Westen",
+      "nw": "nach Nordwesten"
+    },
     "bathing": {
       "dangerous": "Gefährlich kalt",
       "dangerous_hint": "Ein Kälteschock ist wahrscheinlich.",

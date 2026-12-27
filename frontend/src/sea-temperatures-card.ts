@@ -1,5 +1,5 @@
-import { LitElement, TemplateResult, html, svg, unsafeCSS } from 'lit';
-import { property, state, query } from 'lit/decorators.js';
+import { LitElement, TemplateResult, html, nothing, svg, unsafeCSS } from 'lit';
+import { property, state } from 'lit/decorators.js';
 import {
   HomeAssistant,
   LovelaceCard,
@@ -12,13 +12,18 @@ import { fireEvent } from './utils.js';
 import { renderEntityWarning } from './entity-resolution.js';
 import {
   BATHING_LEVELS,
+  SeaReading,
   SeaTemperatureData,
   bathingLevel,
   computePlaces,
   fromCelsius,
   isSuitablePlace,
+  isTemperature,
+  placeColor,
   toCelsius,
-  trendDelta,
+  trendColor,
+  trendOf,
+  waterColor,
 } from './places.js';
 import { formatDate, formatMonthDay, formatNumber, formatShortDateTime, isNumeric } from './format.js';
 import { scaleTime, scaleLinear, type ScaleLinear, type ScaleTime } from 'd3-scale';
@@ -35,17 +40,39 @@ const MIN_GRID_ROWS = 2;
 // Narrowest chart the card draws. Below it the chart scales down instead of
 // forcing the card wider than its slot.
 const CHART_MIN_WIDTH = 100;
+// From this width on the chart is beside the values, whose column is as wide as in the stylesheet.
+const SIDE_BY_SIDE = 440;
+const VALUES_WIDTH = 220;
+const DETAILS_GAP = 24;
 
 // Heights of the card's parts, measured against a rendered card. They only have
 // to be close: the grid rounds up to whole rows anyway.
 const CARD_PADDING = 32; // .card-content, top and bottom
 const CARD_HEADER_HEIGHT = 68; // ha-card's own title bar
 const PLACE_HEADER_HEIGHT = 62; // name, timestamp and reading, plus its margin
-const PLACE_STATS_HEIGHT = 57;
+const PLACE_VALUE_HEIGHT = 26; // a line of the list
+const PLACE_BESIDE_HEIGHT = 158; // the chart beside the list
 const PLACE_CHART_HEIGHT = 136; // 120px chart plus its margin
 const PLACE_BATHING_HEIGHT = 59; // rating line, scale and its limits
+const PLACE_ICE_HEIGHT = 40;
 const PLACE_WARNING_HEIGHT = 40;
 const PLACE_ROW_SEPARATION = 28; // row padding plus the flex gap between rows
+
+const ONE_DIGIT: Intl.NumberFormatOptions = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+
+const VALUE_ICONS: Record<string, string> = {
+  'card.yesterday': 'mdi:calendar-arrow-left',
+  'card.last_week': 'mdi:calendar-week',
+  'card.average_avg': 'mdi:chart-bell-curve',
+  'card.month_avg': 'mdi:chart-bell-curve',
+  'card.waves': 'mdi:waves',
+  'card.current': 'mdi:waves-arrow-right',
+};
+
+const CHART_STOPS = 9;
+/** The curve on that fill: darker on a light card and lighter on a dark one, as the text colour is. */
+const lineColor = (celsius: number): string =>
+  `color-mix(in srgb, ${waterColor(celsius)} 65%, var(--primary-text-color))`;
 
 /** End of the bathing scale in °C. */
 const BATHING_SCALE_MAX = 32;
@@ -65,22 +92,11 @@ declare global {
       preview?: boolean;
       getEntitySuggestion?: (hass: HomeAssistant, entityId: string) => { config: Record<string, unknown> } | null;
     }[];
-    loadCardHelpers(): Promise<void>;
-  }
-
-  interface CustomCard {
-    type: string;
-    name: string;
-    description: string;
-    documentationURL: string;
-    preview?: boolean;
-    getEntitySuggestion?: (hass: HomeAssistant, entityId: string) => { config: Record<string, unknown> } | null;
   }
 }
 
 export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
   @property({ attribute: false }) public hass!: HomeAssistant;
-  @query('ha-card') private _card!: LovelaceCard;
   @state() private _config!: SeaTemperaturesCardConfig;
   @state() private _chartData: Record<string, HistoryPoint[]> = {}; // entity_id -> history points
   @state() private _chartWidth = 400;
@@ -112,6 +128,8 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       show_chart: true,
       show_country: false,
       show_bathing: false,
+      show_sea_state: true,
+      trend: 'yesterday',
       chart_smoothing: 'smooth',
       ...config,
     };
@@ -207,8 +225,12 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
 
       height += PLACE_HEADER_HEIGHT;
       if (config.show_bathing && !place?.unavailable) height += PLACE_BATHING_HEIGHT;
-      if (config.show_stats !== false && this._hasStats(place)) height += PLACE_STATS_HEIGHT;
-      if (config.show_chart !== false && this._hasChart(place)) height += PLACE_CHART_HEIGHT;
+      if (place?.ice && !config.show_bathing) height += PLACE_ICE_HEIGHT;
+      const sea = config.show_sea_state !== false ? [place?.waves, place?.current].filter(Boolean).length : 0;
+      const stats = config.show_stats !== false && this._hasStats(place) ? 3 : 0;
+      const values = (stats + sea) * PLACE_VALUE_HEIGHT;
+      const chart = config.show_chart !== false && this._hasChart(place) ? PLACE_CHART_HEIGHT : 0;
+      height += values && chart && this._chartWidth >= SIDE_BY_SIDE ? PLACE_BESIDE_HEIGHT : values + chart;
     }
 
     return height;
@@ -293,7 +315,9 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     const oldHass = changedProperties.get('hass') as HomeAssistant | undefined;
     if (oldHass) {
       const places = this._getPlacesData(this.hass, this._config);
-      const hasChanged = places.some((p) => oldHass.states[p.entity_id] !== this.hass.states[p.entity_id]);
+      const hasChanged = places.some((p) =>
+        [p.entity_id, ...(p.sea_entities ?? [])].some((id) => oldHass.states[id] !== this.hass.states[id]),
+      );
       return (
         hasChanged ||
         oldHass.language !== this.hass.language ||
@@ -399,7 +423,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
   private _chartAriaLabel(place: SeaTemperatureData, data: HistoryPoint[]): string {
     const values = data.map((p) => p.value);
     const unit = place.unit ?? '';
-    const format = (v: number) => `${formatNumber(v, this.hass)}${unit}`;
+    const format = (v: number) => `${formatNumber(v, this.hass, ONE_DIGIT)}${unit}`;
     return [
       place.name,
       localize(this.hass, 'card.chart_description'),
@@ -412,26 +436,16 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     fireEvent(this, 'hass-more-info', { entityId });
   }
 
-  private _renderTrend(yesterday: string | undefined, currentState: string, unit: string = ''): TemplateResult {
-    if (!this._config.show_trend) return html``;
-    const roundedDelta = trendDelta(currentState, yesterday);
-    if (roundedDelta === undefined) return html``;
-
-    if (Math.abs(roundedDelta) > 0) {
-      const isPos = roundedDelta > 0;
-      const deltaFormatted = formatNumber(Math.abs(roundedDelta), this.hass, {
-        minimumFractionDigits: 1,
-        maximumFractionDigits: 1,
-      });
-      const deltaClass = isPos ? 'pos' : 'neg';
-      const deltaIcon = isPos ? '↑' : '↓';
-      const deltaSign = isPos ? '+' : '-';
-      return html`<div class="stat-delta ${deltaClass} current-trend">
-        ${deltaIcon} ${deltaSign}${deltaFormatted}${unit}
-      </div>`;
-    }
-    const zero = formatNumber(0, this.hass, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-    return html`<div class="stat-delta neu current-trend">→ ${zero}${unit}</div>`;
+  private _renderTrend(place: SeaTemperatureData): TemplateResult | typeof nothing {
+    const trend = this._config.show_trend ? trendOf(place, this._config.trend) : undefined;
+    if (!trend) return nothing;
+    const { delta, reference } = trend;
+    const [icon, sign] = delta > 0 ? ['↑', '+'] : delta < 0 ? ['↓', '-'] : ['→', ''];
+    const label = localize(this.hass, 'card.compared_with', { reference: localize(this.hass, reference) });
+    const color = trendColor(delta, this._config.trend);
+    return html`<div class="current-trend" title=${label} style=${color ? `color: ${color}` : nothing}>
+      ${icon} ${sign}${formatNumber(Math.abs(delta), this.hass, ONE_DIGIT)}${place.unit}
+    </div>`;
   }
 
   protected render(): TemplateResult {
@@ -479,7 +493,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
                         ${
                           place.unavailable
                             ? html`<span class="temp-value unavailable" title=${place.temperature}>&mdash;</span>`
-                            : html`<span class="temp-value"
+                            : html`<span class="temp-value" style=${this._ratingColor(place)}
                                   >${
                                     isNumeric(place.temperature)
                                       ? formatNumber(
@@ -495,24 +509,20 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
                                   // one to a text state produced "warm°C".
                                   isNumeric(place.temperature) ? html`<span class="temp-unit">${place.unit}</span>` : ''
                                 }
-                                ${this._renderTrend(place.yesterday, place.temperature, place.unit)}`
+                                ${this._renderTrend(place)}`
                         }
                       </div>
                     </div>
 
                     ${this._config.show_bathing ? this._renderBathing(place) : ''}
                     ${
-                      this._config.show_stats !== false
-                        ? html`
-                            <div class="stats-grid">
-                              ${this._renderStat(localize(this.hass, 'card.yesterday'), place.yesterday, place.unit)}
-                              ${this._renderStat(localize(this.hass, 'card.last_week'), place.last_week, place.unit)}
-                              ${this._renderStat(localize(this.hass, this._reference(place).label), this._reference(place).avg, place.unit)}
-                            </div>
-                          `
+                      place.ice && !this._config.show_bathing
+                        ? html`<div class="ice">
+                            <ha-icon icon="mdi:snowflake"></ha-icon>${localize(this.hass, 'card.ice_hint')}
+                          </div>`
                         : ''
                     }
-                    ${this._config.show_chart !== false ? this._renderChart(place) : ''}
+                    ${this._renderDetails(place)}
                   </div>
                 `,
           )}
@@ -530,37 +540,118 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(place.date ?? '');
     if (match) {
       // Built from parts so a bare ISO date is not shifted by the time zone.
-      return formatDate(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])), this.hass);
+      const day = formatDate(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])), this.hass);
+      return place.source ? `${day} · ${place.source}` : day;
     }
     const state = this.hass.states[place.entity_id];
     return state ? formatShortDateTime(new Date(state.last_updated), this.hass) : '';
   }
 
-  /** Intl options for the precision the user chose for the entity in HA, if any. */
-  private _precisionOptions(entityId: string): Intl.NumberFormatOptions | undefined {
+  /** Intl options for the precision the user chose for the entity in HA; the data are not finer than a tenth. */
+  private _precisionOptions(entityId: string): Intl.NumberFormatOptions {
     const precision = this.hass.entities?.[entityId]?.display_precision;
-    if (typeof precision !== 'number' || precision < 0 || precision > 20) return undefined;
+    if (typeof precision !== 'number' || precision < 0 || precision > 20) return ONE_DIGIT;
     return { minimumFractionDigits: precision, maximumFractionDigits: precision };
+  }
+
+  /** The list of values and the chart: one below the other, or side by side where the card is wide enough. */
+  private _renderDetails(place: SeaTemperatureData): TemplateResult {
+    const values = this._renderValues(place);
+    const hasChart = this._config.show_chart !== false && (this._chartData[place.entity_id]?.length ?? 0) >= 2;
+    const beside = hasChart && values !== nothing && this._chartWidth >= SIDE_BY_SIDE;
+    return html`<div class="details ${beside ? 'beside' : ''}">
+      ${values}
+      ${hasChart ? this._renderChart(place, beside ? this._chartWidth - VALUES_WIDTH - DETAILS_GAP : this._chartWidth, beside ? 150 : 120) : nothing}
+    </div>`;
+  }
+
+  /** Everything with a name and a value: the temperatures to compare with, then the sea as it is now. */
+  private _renderValues(place: SeaTemperatureData): TemplateResult | typeof nothing {
+    const { yesterday, last_week: lastWeek } = place;
+    const reference = this._reference(place);
+    const stats = this._config.show_stats !== false && [yesterday, lastWeek, reference.avg].some(Boolean);
+    const { waves, current } = this._config.show_sea_state !== false ? place : {};
+    if (!stats && !waves && !current) return nothing;
+    return html`<div class="values">
+      ${
+        stats
+          ? html`${this._renderStat(place, 'card.yesterday', yesterday)}
+            ${this._renderStat(place, 'card.last_week', lastWeek)}
+            ${this._renderStat(place, reference.label, reference.avg)}`
+          : nothing
+      }
+      ${waves ? this._renderSeaReading('waves', waves) : nothing}
+      ${current ? this._renderSeaReading('current', current) : nothing}
+    </div>`;
+  }
+
+  /** Every value has an icon, or none would: a list with some of them looks unfinished. */
+  private _renderLabel(key: string): TemplateResult {
+    return html`<span class="value-label"
+      ><ha-icon icon=${VALUE_ICONS[key]}></ha-icon>${localize(this.hass, key)}</span
+    >`;
+  }
+
+  /** The value and an arrow the way the water moves, which is in words for a screen reader and as a tooltip. */
+  private _renderSeaReading(kind: 'waves' | 'current', { value, unit, direction, time }: SeaReading): TemplateResult {
+    let arrow: TemplateResult | typeof nothing = nothing;
+    // Still water goes nowhere, whatever the model says.
+    if (direction !== undefined && value >= 0.05) {
+      const point = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'][Math.round(direction / 45) % 8];
+      const label = localize(this.hass, `card.${kind}_direction.${point}`);
+      // Waves are named after where they come from, a current after where it goes.
+      const heading = kind === 'waves' ? direction + 180 : direction;
+      arrow = html`<ha-icon
+        icon="mdi:navigation"
+        role="img"
+        aria-label=${label}
+        title=${label}
+        style="rotate: ${heading}deg"
+      ></ha-icon>`;
+    }
+    return html`<div class="value-item sea" title=${time ? formatShortDateTime(new Date(time), this.hass) : nothing}>
+      ${this._renderLabel(`card.${kind}`)}
+      <span class="value">${arrow}${formatNumber(value, this.hass, ONE_DIGIT)} ${unit}</span>
+    </div>`;
+  }
+
+  /** The reading in the colour of the water, as in the chart and the small card: a theme's blue would make warm water look cold. */
+  private _ratingColor(place: SeaTemperatureData): string | typeof nothing {
+    const color = placeColor(place);
+    return color ? `color: color-mix(in srgb, ${color} 50%, var(--primary-text-color))` : nothing;
   }
 
   /** How the water feels for a swim, as a rating and a marker on a scale. */
   private _renderBathing(place: SeaTemperatureData): TemplateResult {
     if (!isNumeric(place.temperature)) return html``;
 
-    const celsius = toCelsius(place);
+    const celsius = toCelsius(Number(place.temperature), place.unit);
     const level = bathingLevel(place)!.key;
     const position = (degrees: number) =>
       `${(Math.min(Math.max(degrees / BATHING_SCALE_MAX, 0), 1) * 100).toFixed(1)}%`;
     const limits = BATHING_LEVELS.map(({ from }) => from).filter(Number.isFinite);
+    // Each colour from its own limit to the next one.
+    const colors = [...BATHING_LEVELS].reverse();
+    const scale = `linear-gradient(to right, ${colors
+      .map(({ from, color }, index) => `${color} ${position(from)} ${position(colors[index + 1]?.from ?? Infinity)}`)
+      .join(', ')})`;
 
     return html`
       <div class="bathing">
         <div>
-          <span class="bathing-level">${localize(this.hass, `card.bathing.${level}`)}</span>
+          <span class="bathing-level"
+            >${localize(this.hass, place.ice ? 'card.ice_hint' : `card.bathing.${level}`)}</span
+          >
           <span class="bathing-hint">${localize(this.hass, `card.bathing.${level}_hint`)}</span>
         </div>
-        <div class="bathing-scale" aria-hidden="true">
-          <div class="bathing-marker" style="left: ${position(celsius)}"></div>
+        <div class="bathing-scale" aria-hidden="true" style="background: ${scale}">
+          ${
+            place.ice
+              ? html`<div class="ice-marker" style="left: max(12px, ${position(celsius)})">
+                  <ha-icon icon="mdi:snowflake"></ha-icon>
+                </div>`
+              : html`<div class="bathing-marker" style="left: ${position(celsius)}"></div>`
+          }
           ${limits.map(
             (limit) =>
               html`<span class="bathing-limit" style="left: ${position(limit)}"
@@ -578,47 +669,43 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     if (avg !== undefined) return { label: 'card.average_avg', min, max, avg };
     const values = (this._chartData[place.entity_id] ?? []).map(({ value }) => value);
     if (values.length < 2) return { label: 'card.month_avg' };
-    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
     const [low, high] = [Math.min(...values), Math.max(...values)];
     return {
       label: 'card.month_avg',
       // One line is enough when nothing changed.
       ...(low < high ? { min: String(low), max: String(high) } : {}),
-      avg: mean.toFixed(2),
+      avg: place.month_avg,
     };
   }
 
-  private _renderStat(label: string, value?: string, unit?: string): TemplateResult {
+  private _renderStat(place: SeaTemperatureData, label: string, value?: string): TemplateResult {
     if (!value || value === 'unknown' || value === 'unavailable') return html``;
     const numVal = Number(value);
     const isNumericValue = !isNaN(numVal);
-    const formattedVal = isNumericValue ? formatNumber(numVal, this.hass) : value;
+    const formattedVal = isNumericValue
+      ? formatNumber(numVal, this.hass, this._precisionOptions(place.entity_id))
+      : value;
 
     return html`
-      <div class="stat-item">
-        <span class="stat-label">${label}</span>
-        <span class="stat-value">${formattedVal}${isNumericValue ? unit : ''}</span>
+      <div class="value-item">
+        ${this._renderLabel(label)}
+        <span class="value">${formattedVal}${isNumericValue ? place.unit : ''}</span>
       </div>
     `;
   }
 
-  private _renderChart(place: SeaTemperatureData): TemplateResult {
+  private _renderChart(place: SeaTemperatureData, width: number, height: number): TemplateResult {
     const data = this._chartData[place.entity_id];
-
-    if (!data || data.length < 2) {
-      return html``;
-    }
-
     return html`
-      <div class="chart-container">
+      <div class="chart-container" style="height: ${height}px">
         <svg
-          viewBox="0 0 ${this._chartWidth} 120"
+          viewBox="0 0 ${width} ${height}"
           preserveAspectRatio="xMidYMid meet"
           id="chart-${place.entity_id.replace(/\./g, '-')}"
           role="img"
           aria-label=${this._chartAriaLabel(place, data)}
         >
-          ${this._drawChart(place.entity_id, data, place)}
+          ${this._drawChart(place.entity_id, data, place, width, height)}
         </svg>
       </div>
     `;
@@ -677,22 +764,23 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     const hoverPoint = hoverGroup.querySelector('.hover-point') as SVGCircleElement;
     hoverPoint.setAttribute('cx', String(hx));
     hoverPoint.setAttribute('cy', String(hy));
+    hoverPoint.style.stroke = lineColor(toCelsius(closestPoint.value, unit));
 
     const bg = hoverGroup.querySelector('.hover-tooltip-bg') as SVGRectElement;
     const textVal = hoverGroup.querySelector('.hover-tooltip-text') as SVGTextElement;
     const textDate = hoverGroup.querySelector('.hover-tooltip-date') as SVGTextElement;
 
-    const width = this._chartWidth;
     const tooltipBgWidth = 70;
 
-    // Bound the background rect within the SVG width
-    const tooltipRectX = Math.max(0, Math.min(hx - tooltipBgWidth / 2, width - tooltipBgWidth));
+    // Within the plot: beyond it are the labels of the reference lines.
+    const tooltipRectX = Math.max(0, Math.min(hx - tooltipBgWidth / 2, x.range()[1] - tooltipBgWidth));
 
     // The text should always be exactly in the center of the background rect
     const tooltipX = tooltipRectX + tooltipBgWidth / 2;
     const textAnchor = 'middle';
 
-    const tooltipY = Math.max(0, hy - 34);
+    // Above the point, or below it where there is no room: never on it.
+    const tooltipY = hy >= 36 ? hy - 36 : hy + 10;
     const textLine1Y = tooltipY + 11;
     const textLine2Y = tooltipY + 23;
 
@@ -702,7 +790,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     textVal.setAttribute('x', String(tooltipX));
     textVal.setAttribute('y', String(textLine1Y));
     textVal.setAttribute('text-anchor', textAnchor);
-    const formattedVal = formatNumber(closestPoint.value, this.hass);
+    const formattedVal = formatNumber(closestPoint.value, this.hass, this._precisionOptions(entityId));
     textVal.textContent = `${formattedVal}${unit}`;
 
     textDate.setAttribute('x', String(tooltipX));
@@ -720,9 +808,13 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     }
   }
 
-  private _drawChart(entityId: string, data: HistoryPoint[], place: SeaTemperatureData): TemplateResult {
-    const width = this._chartWidth;
-    const height = 120;
+  private _drawChart(
+    entityId: string,
+    data: HistoryPoint[],
+    place: SeaTemperatureData,
+    width: number,
+    height: number,
+  ): TemplateResult {
     const isNarrow = width < 360;
     const margin = {
       top: 15,
@@ -755,17 +847,34 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       .y((d) => y(d.value))
       .curve(curveType);
 
+    // The colour is that of the temperature at each height, so that water of 3 °C is never red.
+    const levels = Array.from({ length: CHART_STOPS }, (_, index) => {
+      const share = index / (CHART_STOPS - 1);
+      const temperature = y.invert(margin.top + share * (height - margin.top - margin.bottom));
+      return { share, celsius: toCelsius(temperature, place.unit) };
+    });
+    const gradient = (id: string, stops: unknown) =>
+      svg`<linearGradient
+        id="${id}-${entityId.replace(/\./g, '-')}"
+        gradientUnits="userSpaceOnUse"
+        x1="0"
+        x2="0"
+        y1="${margin.top}"
+        y2="${height - margin.bottom}"
+      >${stops}</linearGradient>`;
     const areaGen = area<HistoryPoint>()
       .x((d) => x(d.date))
       .y0(height - margin.bottom)
       .y1((d) => y(d.value))
       .curve(curveType);
 
-    // The mean can be close to the low or high; its label then moves off theirs.
+    // The mean can be close to the low or high; its label then moves off theirs. Without room
+    // between them it is left out: the statistics have it as well.
     const highest = y(parseFloat(reference.max ?? '')) + 10;
     const lowest = y(parseFloat(reference.min ?? '')) - 10;
     const labelY = (yPos: number, className?: string) =>
       className === 'avg' && highest <= lowest ? Math.min(lowest, Math.max(highest, yPos)) : yPos;
+    const hasRoom = (className?: string) => className !== 'avg' || !(highest > lowest);
 
     const renderRefLine = (val?: string, className?: string, label?: string) => {
       if (!val) return null;
@@ -774,7 +883,8 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       const yPos = y(v);
       const unitStr = place.unit || '°C';
       const value = formatNumber(v, this.hass, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-      const displayText = label ? (isNarrow ? `${value}${unitStr}` : `${label} ${value}${unitStr}`) : '';
+      const displayText =
+        label && hasRoom(className) ? (isNarrow ? `${value}${unitStr}` : `${label} ${value}${unitStr}`) : '';
       return svg`
         <line
           class="ref-line ${className}"
@@ -800,7 +910,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
         cx="${x(lastPoint.date)}"
         cy="${y(lastPoint.value)}"
         r="3"
-        fill="var(--primary-color, #0077be)"
+        style="fill: ${lineColor(toCelsius(lastPoint.value, place.unit))}"
       ></circle>
     `
       : '';
@@ -823,10 +933,20 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
 
     return svg`
       <defs>
-        <linearGradient id="gradient-${entityId.replace(/\./g, '-')}" x1="0%" y1="100%" x2="0%" y2="0%">
-          <stop offset="0%" style="stop-color: var(--primary-color, #0077be); stop-opacity: 0.1"></stop>
-          <stop offset="100%" style="stop-color: var(--error-color, #db4437); stop-opacity: 0.4"></stop>
-        </linearGradient>
+        ${gradient(
+          'gradient',
+          levels.map(
+            ({ share, celsius }) =>
+              svg`<stop offset="${share * 100}%" stop-color="${waterColor(celsius)}" stop-opacity="${0.7 - 0.5 * share}"></stop>`,
+          ),
+        )}
+        ${gradient(
+          'line',
+          levels.map(
+            ({ share, celsius }) =>
+              svg`<stop offset="${share * 100}%" style="stop-color: ${lineColor(celsius)}"></stop>`,
+          ),
+        )}
       </defs>
       <text class="axis-label start" x="${margin.left}" y="${height - 5}">${formatDate(startDate)}</text>
       <text class="axis-label end" x="${width - margin.right}" y="${height - 5}" text-anchor="end">${formatDate(endDate)}</text>
@@ -836,7 +956,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
         class="chart-line"
         d="${lineGen(data) || ''}"
         fill="none"
-        stroke="var(--primary-color, #0077be)"
+        stroke="url(#line-${entityId.replace(/\./g, '-')})"
         stroke-width="2"
       ></path>
 
@@ -844,8 +964,8 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       ${renderRefLine(reference.max, 'max', localize(this.hass, 'card.max'))}
       ${renderRefLine(reference.avg, 'avg', localize(this.hass, 'card.avg'))}
 
-      ${minPoint ? svg`<circle class="extrema-dot min" cx="${x(minPoint.date)}" cy="${y(minPoint.value)}" r="3"></circle>` : ''}
-      ${maxPoint ? svg`<circle class="extrema-dot max" cx="${x(maxPoint.date)}" cy="${y(maxPoint.value)}" r="3"></circle>` : ''}
+      ${minPoint ? svg`<circle class="extrema-dot" cx="${x(minPoint.date)}" cy="${y(minPoint.value)}" r="3" style="stroke: ${lineColor(toCelsius(minPoint.value, place.unit))}"></circle>` : ''}
+      ${maxPoint ? svg`<circle class="extrema-dot" cx="${x(maxPoint.date)}" cy="${y(maxPoint.value)}" r="3" style="stroke: ${lineColor(toCelsius(maxPoint.value, place.unit))}"></circle>` : ''}
 
       ${nowDot}
       ${hoverElements}
@@ -884,7 +1004,8 @@ if (!window.customCards.some((card) => card.type === ELEMENT_NAME)) {
     preview: true,
     documentationURL: 'https://github.com/timmaurice/sea-temperatures',
     getEntitySuggestion: (hass: HomeAssistant, entityId: string) => {
-      if (entityId.startsWith('sensor.seatemperatures_') && hass.states[entityId]) {
+      const entity = hass.states[entityId];
+      if (entityId.startsWith('sensor.seatemperatures_') && entity && isTemperature(entity)) {
         return {
           config: {
             type: `custom:${ELEMENT_NAME}`,

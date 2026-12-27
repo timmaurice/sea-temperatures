@@ -7,31 +7,31 @@ import editorStyles from './styles/editor.styles.scss';
 
 const SCHEMA_TOP = [{ name: 'title', selector: { text: {} } }];
 
-const SCHEMA_BOTTOM = [
-  {
-    name: 'sort_by',
-    selector: {
-      select: {
-        options: [
-          { value: 'default', label: 'Default' },
-          { value: 'name', label: 'Name' },
-          { value: 'temp_asc', label: 'Temperature Asc' },
-          { value: 'temp_desc', label: 'Temperature Desc' },
-        ],
-      },
-    },
-  },
+/** A choice whose texts are `editor.<name>_options.<value>`. */
+export function choice(hass: HomeAssistant | undefined, name: string, values: string[]): Record<string, unknown> {
+  const options = values.map((value) => ({ value, label: localize(hass, `editor.${name}_options.${value}`) }));
+  return { name, selector: { select: { options } } };
+}
+
+export const TREND = ['trend', ['yesterday', 'average']] as [string, string[]];
+
+const toggle = (name: string): Record<string, unknown> => ({ name, selector: { boolean: {} } });
+
+const bottomSchema = (hass: HomeAssistant): Record<string, unknown>[] => [
+  choice(hass, 'sort_by', ['default', 'name', 'temp_asc', 'temp_desc']),
   {
     type: 'expandable',
-    title: 'groups.display',
+    title: localize(hass, 'editor.groups.display'),
     schema: [
-      { name: 'show_last_updated', selector: { boolean: {} } },
-      { name: 'show_trend', selector: { boolean: {} } },
-      { name: 'show_stats', selector: { boolean: {} } },
-      { name: 'show_chart', selector: { boolean: {} } },
-      { name: 'show_country', selector: { boolean: {} } },
-      { name: 'show_bathing', selector: { boolean: {} } },
-      { name: 'chart_smoothing', selector: { select: { options: ['smooth', 'linear', 'step'] } } },
+      toggle('show_last_updated'),
+      toggle('show_trend'),
+      choice(hass, ...TREND),
+      toggle('show_stats'),
+      toggle('show_chart'),
+      toggle('show_country'),
+      toggle('show_bathing'),
+      toggle('show_sea_state'),
+      choice(hass, 'chart_smoothing', ['smooth', 'linear', 'step']),
     ],
   },
 ];
@@ -45,6 +45,8 @@ export const DEFAULTS: Partial<SeaTemperaturesCardConfig> = {
   show_chart: true,
   show_country: false,
   show_bathing: false,
+  show_sea_state: true,
+  trend: 'yesterday',
   chart_smoothing: 'smooth',
 };
 
@@ -190,48 +192,11 @@ export class SeaTemperaturesCardEditor extends LitElement implements LovelaceCar
       return html``;
     }
 
-    const computeSchema = (items: Record<string, unknown>[]): Record<string, unknown>[] => {
-      return items.map((item) => {
-        const newItem = { ...item };
-        if (newItem.name === 'sort_by') {
-          newItem.selector = {
-            select: {
-              options: [
-                { value: 'default', label: localize(this.hass, 'editor.sort_by_options.default') },
-                { value: 'name', label: localize(this.hass, 'editor.sort_by_options.name') },
-                { value: 'temp_asc', label: localize(this.hass, 'editor.sort_by_options.temp_asc') },
-                { value: 'temp_desc', label: localize(this.hass, 'editor.sort_by_options.temp_desc') },
-              ],
-            },
-          };
-        }
-        if (newItem.name === 'chart_smoothing') {
-          newItem.selector = {
-            select: {
-              options: [
-                { value: 'smooth', label: localize(this.hass, 'editor.chart_smoothing_options.smooth') },
-                { value: 'linear', label: localize(this.hass, 'editor.chart_smoothing_options.linear') },
-                { value: 'step', label: localize(this.hass, 'editor.chart_smoothing_options.step') },
-              ],
-            },
-          };
-        }
-        if (newItem.type === 'expandable' && Array.isArray(newItem.schema)) {
-          newItem.title = localize(this.hass, `editor.${newItem.title}`);
-          newItem.schema = newItem.schema.map((n: Record<string, unknown>) => ({ ...n }));
-        }
-        return newItem;
-      });
-    };
-
-    const schemaTop = computeSchema(SCHEMA_TOP);
-    const schemaBottom = computeSchema(SCHEMA_BOTTOM);
-
     return html`
       <ha-card>
         <div class="card-content card-config">
           <ha-form
-            .schema=${schemaTop}
+            .schema=${SCHEMA_TOP}
             .hass=${this.hass}
             .data=${this._config}
             .computeLabel=${(s: { name: string }) => localize(this.hass, `editor.${s.name}`)}
@@ -248,7 +213,7 @@ export class SeaTemperaturesCardEditor extends LitElement implements LovelaceCar
                   // Render whichever selector matches how the place is configured, so an
                   // entity-based config stays editable instead of showing an empty row.
                   const selector = SeaTemperaturesCardEditor._isEntityTarget(target)
-                    ? { entity: { integration: 'seatemperatures' } }
+                    ? { entity: { filter: [{ integration: 'seatemperatures', device_class: 'temperature' }] } }
                     : { device: { integration: 'seatemperatures' } };
 
                   return html`
@@ -275,7 +240,7 @@ export class SeaTemperaturesCardEditor extends LitElement implements LovelaceCar
             </div>
           </div>
           <ha-form
-            .schema=${schemaBottom}
+            .schema=${bottomSchema(this.hass)}
             .hass=${this.hass}
             .data=${this._config}
             .computeLabel=${(s: { name: string }) => localize(this.hass, `editor.${s.name}`)}

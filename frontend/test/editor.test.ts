@@ -40,6 +40,25 @@ describe('SeaTemperaturesCardEditor', () => {
       editor.remove();
     });
 
+    it('translates every choice, also those in the group', async () => {
+      const editor = await setupEditor();
+      editor.hass = { ...editor.hass, language: 'de' };
+      await editor.updateComplete;
+      type Field = { name?: string; schema?: Field[]; selector?: { select?: { options: { label: string }[] } } };
+      const { schema } = editor.shadowRoot!.querySelectorAll('ha-form')[1] as unknown as { schema: Field[] };
+      const labels = Object.fromEntries(
+        schema
+          .flatMap((field) => [field, ...(field.schema ?? [])])
+          .filter(({ selector }) => selector?.select)
+          .map(({ name, selector }) => [name, selector!.select!.options.map(({ label }) => label)]),
+      );
+      expect(Object.keys(labels)).toEqual(['sort_by', 'trend', 'chart_smoothing']);
+      expect(labels.chart_smoothing[0]).toBe('Weich');
+      // A missing text would come out as its key.
+      expect(Object.values(labels).flat().join()).not.toContain('editor.');
+      editor.remove();
+    });
+
     it('renders the places list and title correctly', async () => {
       const editor = await setupEditor();
 

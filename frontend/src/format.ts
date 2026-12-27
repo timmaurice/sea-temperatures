@@ -37,7 +37,8 @@ export function formatNumber(value: number, hass?: HomeAssistant, options?: Intl
   if (hass?.locale?.number_format === 'none') return String(value);
 
   try {
-    return new Intl.NumberFormat(numberFormatLocale(hass), options).format(value);
+    // 'negative': no minus before a zero, which -0.04 is rounded to.
+    return new Intl.NumberFormat(numberFormatLocale(hass), { signDisplay: 'negative', ...options }).format(value);
   } catch {
     // An invalid locale must not take the whole card down with it.
     return String(value);

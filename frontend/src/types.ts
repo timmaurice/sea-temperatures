@@ -28,14 +28,8 @@ export interface HomeAssistant {
   states: { [entity_id: string]: HassEntity };
   entities: { [entity_id: string]: HassEntityRegistryDisplayEntry };
   devices: { [deviceId: string]: HassDevice };
-  localize: (key: string, ...args: unknown[]) => string;
   language: string;
   locale: FrontendLocaleData;
-  callWS: <T>(message: { type: string; [key: string]: unknown }) => Promise<T>;
-  themes?: {
-    darkMode?: boolean;
-    [key: string]: unknown;
-  };
   // You can expand this with more properties from the hass object if needed
 }
 
@@ -58,6 +52,7 @@ export interface HassEntityRegistryDisplayEntry {
   device_id?: string;
   domain?: string;
   platform?: string;
+  translation_key?: string;
 }
 
 // A basic representation of a Lovelace card
@@ -91,5 +86,7 @@ export interface SeaTemperaturesCardConfig extends LovelaceCardConfig {
   show_chart?: boolean;
   show_country?: boolean;
   show_bathing?: boolean;
+  show_sea_state?: boolean;
+  trend?: 'yesterday' | 'average';
   chart_smoothing?: 'smooth' | 'linear' | 'step';
 }

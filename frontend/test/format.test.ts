@@ -30,6 +30,13 @@ describe('formatNumber', () => {
     expect(formatNumber(1, hass, { minimumFractionDigits: 1, maximumFractionDigits: 1 })).toBe('1.0');
   });
 
+  it('has no minus before a zero', () => {
+    const digits = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+    const hass = hassWith({ number_format: 'comma_decimal' });
+    expect(formatNumber(-0.04, hass, digits)).toBe('0.0');
+    expect(formatNumber(-0.06, hass, digits)).toBe('-0.1');
+  });
+
   it('never throws on a broken locale', () => {
     expect(formatNumber(1.5, hassWith({}, 'not a locale'))).toBe('1.5');
   });

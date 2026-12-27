@@ -124,4 +124,44 @@ test.describe('The card in a sections grid', () => {
     const [bare, full] = await measure(page);
     expect(bare.slot).toBeLessThan(full.slot);
   });
+
+  test('lists the statistics one below the other in a narrow slot, inside the card', async ({ page }) => {
+    const narrow = await useDashboard('layout-narrow', {
+      views: [
+        {
+          type: 'sections',
+          sections: [
+            {
+              type: 'grid',
+              cards: [3, 4, 5, 6].map((columns) => ({
+                type: 'custom:sea-temperatures-card',
+                places: [FULL],
+                show_bathing: true,
+                grid_options: { columns },
+              })),
+            },
+          ],
+        },
+      ],
+    });
+    await page.goto(`/${narrow}/0`);
+    await expect(page.locator('sea-temperatures-card').nth(3).locator('.value-item').first()).toBeVisible({
+      timeout: 60_000,
+    });
+    for (const card of await page.locator('sea-temperatures-card').all()) {
+      const { right } = await card.evaluate((element) => element.getBoundingClientRect());
+      const items = await card.locator('.value-item').evaluateAll((elements) =>
+        elements.map((element) => {
+          const { left, right: end } = element.getBoundingClientRect();
+          return { left, end, fits: element.scrollWidth <= element.clientWidth };
+        }),
+      );
+      expect(items.length).toBeGreaterThan(1);
+      expect(new Set(items.map(({ left }) => left)).size).toBe(1);
+      for (const { end, fits } of items) {
+        expect(fits).toBe(true);
+        expect(end).toBeLessThan(right);
+      }
+    }
+  });
 });

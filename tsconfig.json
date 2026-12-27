@@ -13,7 +13,7 @@
     "outDir": "custom_components/seatemperatures",
     "declaration": false,
     "sourceMap": true,
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "ES2023.Intl", "DOM"],
     "types": ["node", "vitest/globals"]
   },
   "include": ["frontend/src/**/*.ts", "frontend/test/**/*.ts", "vitest.config.ts", "frontend/src/declarations.d.ts"],
