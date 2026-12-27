@@ -62,7 +62,7 @@ Configuration is done entirely through the Home Assistant UI.
 
 1.  Go to **Settings** -> **Devices & Services**.
 2.  Click **Add Integration** and search for "Sea Temperature".
-3.  Search for a beach, town or island, for example "Corfu, Greece", and click **Submit**. The search text is sent to [OpenStreetMap](https://www.openstreetmap.org/copyright).
+3.  Search for a beach, town or island, for example "Barcelona, Spain", and click **Submit**. The search text is sent to [OpenStreetMap](https://www.openstreetmap.org/copyright).
 4.  Pick the place from the results and click **Submit**.
 
 The readings come from a grid with cells about 28 km wide. The integration uses
@@ -134,7 +134,7 @@ yourself:
 lovelace:
   mode: yaml
   resources:
-    - url: /seatemperatures_frontend/sea-temperatures-card.js?v=4.0.2
+    - url: /seatemperatures_frontend/sea-temperatures-card.js?v=4.1.0
       type: module
 ```
 
@@ -148,19 +148,21 @@ mode the query string is yours to bump.
 
 **YAML Configuration:**
 
-| Name                | Type    | Default      | Description                                                                                                            |
-| ------------------- | ------- | ------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `type`              | string  | **Required** | `custom:sea-temperatures-card`                                                                                         |
-| `title`             | string  | `(none)`     | The title of the card.                                                                                                 |
-| `places`            | list    | **Required** | A list of places to display. Can be entity IDs, device IDs, or objects with `device` and `name` (`name` is YAML only). |
-| `sort_by`           | string  | `default`    | Sort places by `default`, `name`, `temp_asc`, or `temp_desc`.                                                          |
-| `show_last_updated` | boolean | `true`       | Show the last updated timestamp.                                                                                       |
-| `show_trend`        | boolean | `true`       | Show the trend indicator (today vs. the sensor's `yesterday` attribute, not a 24h history query).                      |
-| `show_stats`        | boolean | `true`       | Show statistics (Yesterday, Last Week, 10-Year Avg).                                                                   |
-| `show_chart`        | boolean | `true`       | Show historical 30-day D3 chart.                                                                                       |
-| `show_country`      | boolean | `false`      | Append the country to the place name (e.g., Bondi Beach (Australia)).                                                  |
-| `show_bathing`      | boolean | `false`      | Show how the water feels for a swim, from dangerously cold to warm (limits at 15, 21 and 25 °C).                       |
-| `chart_smoothing`   | string  | `smooth`     | Algorithm for D3 chart drawing. Valid options: `smooth`, `linear`, `step`                                              |
+| Name                | Type    | Default      | Description                                                                                                                                                 |
+| ------------------- | ------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`              | string  | **Required** | `custom:sea-temperatures-card`                                                                                                                              |
+| `title`             | string  | `(none)`     | The title of the card.                                                                                                                                      |
+| `places`            | list    | **Required** | A list of places to display. Can be entity IDs, device IDs, or objects with `device` and `name` (`name` is YAML only).                                      |
+| `sort_by`           | string  | `default`    | Sort places by `default`, `name`, `temp_asc`, or `temp_desc`.                                                                                               |
+| `show_last_updated` | boolean | `true`       | Show the last updated timestamp.                                                                                                                            |
+| `show_trend`        | boolean | `true`       | Show how much warmer or colder the water is.                                                                                                                |
+| `trend`             | string  | `yesterday`  | What the trend compares with: `yesterday`, or `average` for this day in the last 10 years. Without that history, `average` is the mean of the last 30 days. |
+| `show_stats`        | boolean | `true`       | Show statistics (yesterday, last week, 10-year average).                                                                                                    |
+| `show_chart`        | boolean | `true`       | Show historical 30-day D3 chart.                                                                                                                            |
+| `show_country`      | boolean | `false`      | Append the country to the place name (e.g., Bondi Beach (Australia)).                                                                                       |
+| `show_bathing`      | boolean | `false`      | Show how the water feels for a swim, from dangerously cold to warm (limits at 15, 21 and 25 °C).                                                            |
+| `show_sea_state`    | boolean | `true`       | Show the waves and the current of a place by the sea, as they are now. The arrows point the way the water moves.                                            |
+| `chart_smoothing`   | string  | `smooth`     | Algorithm for D3 chart drawing. Valid options: `smooth`, `linear`, `step`                                                                                   |
 
 **YAML Example:**
 
@@ -168,33 +170,35 @@ mode the query string is yours to bump.
 type: custom:sea-temperatures-card
 title: My Favorite Beaches
 places:
-  - sensor.acharavi_sea_temperature
+  - sensor.seatemperatures_barcelona_today
   - device: 5b1a09b17436b7a9e0f3e8f9d0c1b2a3
     name: My Local Beach
 sort_by: name
 show_country: true
 ```
 
+Every card says so when there is ice on the water.
+
 ### Bathing Scale
 
-With `show_bathing: true`, the card rates how the water feels for a swim.
+With `show_bathing: true`, the card rates how the water feels for a swim. The temperature and the chart have the colour of the water, from dark blue to red, also without the scale.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-bathing-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-bathing-light.png" alt="The card with a bathing scale for four places, from warm to dangerously cold" width="430"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-bathing-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-bathing-light.png" alt="The card with a bathing scale for five places, from warm to a lake with ice" width="430"></picture>
 
 ### Badge and Small Card
 
-For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, how the water feels and the change since yesterday. In narrow rows, the change since yesterday is left out first. A tap opens the full card in a dialog.
+For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, how the water feels and the change since yesterday. In narrow rows, the change since yesterday is left out first. With `trend: average` under `card`, they show the difference to the average instead. A tap opens the full card in a dialog.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-light.png" alt="Three badges, each with a temperature, a name and how the water feels" width="430"></picture>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-light.png" alt="The small card with one row for each of four places" width="330"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-light.png" alt="The small card with one row for each of five places" width="330"></picture>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/dialog-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/dialog-light.png" alt="The full card in a dialog over the dimmed dashboard" width="500"></picture>
 
 ```yaml
 type: custom:sea-temperatures-tile-card
 places:
-  - sensor.seatemperatures_corfu_today
+  - sensor.seatemperatures_barcelona_today
   - sensor.seatemperatures_island_of_sylt_today
 card:
   show_bathing: true
@@ -210,13 +214,23 @@ card:
 
 ## Created Sensors
 
-For each configured place, the following sensor will be created:
+For each configured place, the following sensors will be created:
 
-| Sensor          | Description                 | Attributes                                                                                                                                                                       | Example Value |
-| :-------------- | :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------ |
-| **Temperature** | The latest sea temperature. | `yesterday`, `last_week`, `date`, `average_min`, `average_max`, `average_avg`, `charts`, `place`, `country`, `area`, and for places added before version 4.0 `continent`, `path` | `21.5`        |
+| Sensor          | Description                                    | Attributes                                                                                                                                                    | Example Value |
+| :-------------- | :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------ |
+| **Temperature** | The latest sea temperature.                    | `yesterday`, `last_week`, `date`, `source`, `ice`, `average_min`, `average_max`, `average_avg`, `charts`, `place`, `country`, `area`, `latitude`, `longitude` | `21.5 °C`     |
+| **Wave height** | How high the waves are now. At the sea only.   | `direction` they come from in degrees, `period` in seconds, `time`                                                                                            | `1.2 m`       |
+| **Current**     | How fast the water is moving. At the sea only. | `direction` it flows to in degrees, `time`                                                                                                                    | `0.6 km/h`    |
 
-The sensor is named after its device class in your Home Assistant language, so it shows up as "Island of Sylt Temperature" in English and "Island of Sylt Temperatur" in German. Its icon is Home Assistant's default for temperature sensors. The entity ID (`sensor.seatemperatures_<place>_today`) is the same in every language, and a rename or custom icon you set in the UI still takes precedence.
+`source` is where the temperature comes from: `NOAA`, `Alplakes` or `Open-Meteo`. It changes when Open-Meteo stands in for NOAA.
+
+`ice` is `true` when the source reports ice on the water: at least 15 % of the area at the sea, or any ice on a lake. It is missing where the source does not say.
+
+`latitude` and `longitude` are those of the reading, which can be some kilometres from the place. With them, your places show up on Home Assistant's map. To take one off the map, turn off **Visible** in the settings of its temperature sensor.
+
+Waves and current are calculated by [Open-Meteo](https://open-meteo.com) (CC BY 4.0) for areas of several kilometres. `time` is when they were like this; they are fetched together with the temperature. A place without a value there does not get the sensor. **Do not rely on them for your safety:** a beach can have higher waves and dangerous rip currents.
+
+The temperature sensor is named after its device class in your Home Assistant language, so it shows up as "Island of Sylt Temperature" in English and "Island of Sylt Temperatur" in German. Its icon is Home Assistant's default for temperature sensors. The entity IDs (`sensor.seatemperatures_<place>_today`, `_waves` and `_current`) are the same in every language, and a rename or custom icon you set in the UI still takes precedence.
 
 `last_year` has been replaced by the 10-year averages (minimum, maximum and mean of this calendar day in the last 10 years: `average_min`, `average_max`, `average_avg`).
 
