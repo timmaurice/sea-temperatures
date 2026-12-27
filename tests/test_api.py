@@ -1140,6 +1140,37 @@ async def test_water_without_noaa(
         await api.find_water(54.9, 8.33)
 
 
+async def test_a_stored_point_on_an_empty_cell_uses_the_nearest_with_values(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Open-Meteo moved its grid, and Shanghai's point then got an empty cell."""
+    stored = {
+        CONF_SOURCE: SOURCE_OPEN_METEO_SEA,
+        CONF_LATITUDE: 54.88,
+        CONF_LONGITUDE: 8.29,
+    }
+    around = [
+        *_sea(1, None),
+        *_sea(1, 9.9, at=(54.88, 8.49)),
+        *_sea(1, 7.5, at=(54.9, 8.3)),
+        *_sea(6, 1.1, at=(56.0, 8.3)),
+    ]
+    aioclient_mock.get(re.compile(r"marine.*latitude=54.88&"), json=_sea(1, None))
+    aioclient_mock.get(re.compile(r"marine.*latitude=54.73,"), json=around)
+
+    data = await SeaTemperatureAPI(hass).get_temperatures(stored)
+    assert data["sst"]["today"] == 7.5
+    assert len(data["charts"]["last_thirty"]["series"]) == 30
+
+    # Too far away does not count.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(re.compile(r"marine.*latitude=54.88&"), json=_sea(1, None))
+    aioclient_mock.get(
+        re.compile(r"marine.*latitude=54.73,"), json=_sea(9, 1.1, at=(56.0, 8.3))
+    )
+    assert await SeaTemperatureAPI(hass).get_temperatures(stored) == {}
+
+
 async def test_an_older_entry_starts_without_noaa_and_returns_to_it(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:

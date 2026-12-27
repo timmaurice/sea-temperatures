@@ -490,6 +490,27 @@ class SeaTemperatureAPI:
         self, latitude: float, longitude: float, failed: SeaTemperatureError
     ) -> dict[str, Any] | None:
         """Return the nearest sea Open-Meteo knows, while NOAA does not answer."""
+        try:
+            nearest = await self._ask_nearest_sea(latitude, longitude, 0, failed)
+        except SeaTemperatureError as err:
+            _LOGGER.debug("Open-Meteo has no answer either: %s", err)
+            return None
+        if nearest is None:
+            return None
+        return {
+            CONF_SOURCE: SOURCE_OPEN_METEO_SEA,
+            CONF_LATITUDE: round(nearest["latitude"], 4),
+            CONF_LONGITUDE: round(nearest["longitude"], 4),
+        }
+
+    async def _ask_nearest_sea(
+        self,
+        latitude: float,
+        longitude: float,
+        past_days: int,
+        failed: SeaTemperatureError | None = None,
+    ) -> dict[str, Any] | None:
+        """Return Open-Meteo's answer for the nearest cell around that has values."""
         points = [
             (
                 round(max(-MAX_LATITUDE, min(MAX_LATITUDE, latitude + north)), 4),
@@ -498,29 +519,23 @@ class SeaTemperatureAPI:
             for north in OPEN_METEO_SEA_STEPS
             for east in OPEN_METEO_SEA_STEPS
         ]
-        try:
-            answers = await self._ask_sea(points, 0, failed)
-        except SeaTemperatureError as err:
-            _LOGGER.debug("Open-Meteo has no answer either: %s", err)
-            return None
-        # The answer is for the nearest sea cell, which can be off the point.
-        cells = [
-            (answer["latitude"], answer["longitude"])
-            for answer in answers
-            if any(value is not None for value in answer["hourly"][SEA_SURFACE])
-        ]
-        nearest = min(
-            cells,
-            key=lambda cell: distance_km(latitude, longitude, *cell),
+
+        def distance(answer: dict[str, Any]) -> float:
+            # The answer is for the nearest sea cell, which can be off the point.
+            return distance_km(
+                latitude, longitude, answer["latitude"], answer["longitude"]
+            )
+
+        return min(
+            (
+                answer
+                for answer in await self._ask_sea(points, past_days, failed)
+                if any(value is not None for value in answer["hourly"][SEA_SURFACE])
+                and distance(answer) <= FAR_SEA_KM
+            ),
+            key=distance,
             default=None,
         )
-        if nearest is None or distance_km(latitude, longitude, *nearest) > FAR_SEA_KM:
-            return None
-        return {
-            CONF_SOURCE: SOURCE_OPEN_METEO_SEA,
-            CONF_LATITUDE: round(nearest[0], 4),
-            CONF_LONGITUDE: round(nearest[1], 4),
-        }
 
     async def _ask_sea(
         self,
@@ -569,7 +584,17 @@ class SeaTemperatureAPI:
     ) -> dict[date, float]:
         """Return the daily means of the sea at an Open-Meteo point."""
         (answer,) = await self._ask_sea([(latitude, longitude)], CHART_DAYS - 1, failed)
-        return _daily_means(answer["hourly"]["time"], answer["hourly"][SEA_SURFACE])
+        days = _daily_means(answer["hourly"]["time"], answer["hourly"][SEA_SURFACE])
+        # A stored point can lie between two cells after Open-Meteo moved its grid,
+        # and get the empty one. NOAA's cells are left out: one may be a lake,
+        # which must not become the sea beside it.
+        if not days and failed is None:
+            answer = await self._ask_nearest_sea(latitude, longitude, CHART_DAYS - 1)
+            if answer:
+                return _daily_means(
+                    answer["hourly"]["time"], answer["hourly"][SEA_SURFACE]
+                )
+        return days
 
     async def _get_noaa_days(
         self, latitude: float, longitude: float
