@@ -10,6 +10,7 @@
     "show_stats": "Show statistics (Yesterday, Last Week, 10-Year Avg)",
     "show_chart": "Show historical chart (30d)",
     "show_country": "Append country to place name",
+    "show_bathing": "Show bathing scale",
     "chart_smoothing": "Chart smoothing",
     "chart_smoothing_options": {
       "smooth": "Smooth",
@@ -34,6 +35,16 @@
     "max": "Max",
     "avg": "Avg",
     "chart_description": "30-day trend",
+    "bathing": {
+      "dangerous": "Dangerously cold",
+      "dangerous_hint": "Cold shock is likely.",
+      "cold": "Cold",
+      "cold_hint": "Get in slowly, a wetsuit helps.",
+      "cool": "Refreshing",
+      "cool_hint": "Cool at first, fine once you move.",
+      "warm": "Warm",
+      "warm_hint": "Comfortable for a longer swim."
+    },
     "entity_problem": {
       "not_found": "Entity {entity} was not found.",
       "wrong_domain": "{entity} is not a sensor.",

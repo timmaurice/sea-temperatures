@@ -10,6 +10,7 @@
     "show_stats": "Mostrar estadísticas (Ayer, Semana pasada, Media 10 años)",
     "show_chart": "Mostrar gráfico histórico (30d)",
     "show_country": "Añadir el país al nombre del lugar",
+    "show_bathing": "Mostrar escala de baño",
     "chart_smoothing": "Suavizado del gráfico",
     "chart_smoothing_options": {
       "smooth": "Suave",
@@ -34,6 +35,16 @@
     "max": "Máx",
     "avg": "Med",
     "chart_description": "Tendencia de 30 días",
+    "bathing": {
+      "dangerous": "Peligrosamente fría",
+      "dangerous_hint": "Es probable un choque térmico por frío.",
+      "cold": "Fría",
+      "cold_hint": "Entre despacio; un neopreno ayuda.",
+      "cool": "Refrescante",
+      "cool_hint": "Fresca al principio, agradable al moverse.",
+      "warm": "Cálida",
+      "warm_hint": "Agradable para nadar más tiempo."
+    },
     "entity_problem": {
       "not_found": "No se encontró la entidad {entity}.",
       "wrong_domain": "{entity} no es un sensor.",

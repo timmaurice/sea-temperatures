@@ -21,6 +21,7 @@ This custom integration for Home Assistant fetches sea temperatures directly fro
 - **Bundled Custom Card**: Displays current temperatures, a trend indicator (↑/↓/→) against the site's own published `yesterday` value, and a 30-day D3 historical area chart.
 - **Touch Friendly**: The chart is scrubbable by touch and pen as well as by mouse, without blocking page scrolling.
 - **Accessible**: Place rows are focusable and keyboard-operable, and both the row and the chart expose screen-reader summaries.
+- **Bathing Scale** (optional): Rates how the water feels for a swim. It only looks at the temperature, not at waves, currents or water quality.
 - **Graceful When Offline**: An unavailable or unknown place shows a dash instead of a bogus reading and sorts last.
 - **Localization**: Supports English, German, Spanish, French, and Italian out of the box.
 
@@ -131,6 +132,7 @@ mode the query string is yours to bump.
 | `show_stats`        | boolean | `true`       | Show statistics (Yesterday, Last Week, 10-Year Avg).                                                                   |
 | `show_chart`        | boolean | `true`       | Show historical 30-day D3 chart.                                                                                       |
 | `show_country`      | boolean | `false`      | Append the country to the place name (e.g., Bondi Beach (Australia)).                                                  |
+| `show_bathing`      | boolean | `false`      | Show how the water feels for a swim, from dangerously cold to warm (limits at 15, 21 and 25 °C).                       |
 | `chart_smoothing`   | string  | `smooth`     | Algorithm for D3 chart drawing. Valid options: `smooth`, `linear`, `step`                                              |
 
 **YAML Example:**
