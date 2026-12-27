@@ -28,12 +28,12 @@ template:
   - sensor:
       - name: Acharavi Sea Temperature
         state: "22.5"
+        unit_of_measurement: °C
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer
         attributes:
-          unit_of_measurement: °C
-          device_class: temperature
-          icon: mdi:thermometer
           friendly_name: Acharavi Temperature
-          state_class: measurement
           yesterday: 19.97
           last_week: 19.35
           date: "2026-05-18"
@@ -44,12 +44,12 @@ template:
             {{ {"last_thirty": {"labels": ["04-19", "04-20", "04-21", "04-22", "04-23", "04-24", "04-25", "04-26", "04-27", "04-28", "04-29", "04-30", "05-01", "05-02", "05-03", "05-04", "05-05", "05-06", "05-07", "05-08", "05-09", "05-10", "05-11", "05-12", "05-13", "05-14", "05-15", "05-16", "05-17", "05-18"], "series": [17.93, 18.15, 18.16, 18.21, 17.83, 18.73, 19.02, 19.27, 19.21, 19.06, 19.11, 19.29, 19.38, 19.84, 19.59, 19.61, 19.75, 19.86, 20.26, 20.18, 20.12, 20.12, 20.35, 20.68, 20.5, 20.51, 20.05, 19.97, 19.97, 19.98]}} }}
       - name: Lindau Sea Temperature
         state: "15.3"
+        unit_of_measurement: °C
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer
         attributes:
-          unit_of_measurement: °C
-          device_class: temperature
-          icon: mdi:thermometer
           friendly_name: Lindau Sea Temperature
-          state_class: measurement
           yesterday: 19.97
           last_week: 19.35
           date: "2026-05-18"
@@ -60,12 +60,12 @@ template:
             {{ {"last_thirty": {"labels": ["04-19", "04-20", "04-21", "04-22", "04-23", "04-24", "04-25", "04-26", "04-27", "04-28", "04-29", "04-30", "05-01", "05-02", "05-03", "05-04", "05-05", "05-06", "05-07", "05-08", "05-09", "05-10", "05-11", "05-12", "05-13", "05-14", "05-15", "05-16", "05-17", "05-18"], "series": [17.93, 18.15, 18.16, 18.21, 17.83, 18.73, 19.02, 19.27, 19.21, 19.06, 19.11, 19.29, 19.38, 19.84, 19.59, 19.61, 19.75, 19.86, 20.26, 20.18, 20.12, 20.12, 20.35, 20.68, 20.5, 20.51, 20.05, 19.97, 19.97, 19.98]}} }}
       - name: Garda Sea Temperature
         state: "18.5"
+        unit_of_measurement: °C
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer
         attributes:
-          unit_of_measurement: °C
-          device_class: temperature
-          icon: mdi:thermometer
           friendly_name: Lago di Garda
-          state_class: measurement
           yesterday: 18.2
           last_week: 17.5
           date: "2026-05-18"
