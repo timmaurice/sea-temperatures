@@ -2,23 +2,26 @@
   "config": {
     "step": {
       "user": {
-        "title": "Seleziona Continente",
-        "description": "Seleziona il continente della zona che vuoi monitorare.",
-        "data": { "continent": "Continente" }
+        "title": "Cerca un luogo",
+        "description": "Inserisci una spiaggia, una località o un'isola, ad esempio \"Corfù, Grecia\". Il testo di ricerca viene inviato a OpenStreetMap.",
+        "data": {
+          "query": "Ricerca"
+        }
       },
-      "country": {
-        "title": "Seleziona Paese",
-        "description": "Seleziona il paese in cui si trova la zona.",
-        "data": { "country": "Paese" }
-      },
-      "place": {
-        "title": "Seleziona Luogo",
-        "description": "Seleziona il luogo che vuoi monitorare.",
-        "data": { "place": "Luogo" }
+      "pick": {
+        "title": "Scegli un luogo",
+        "description": "Viene usata la temperatura del mare più vicina entro circa 100 km. La maggior parte dei laghi e dei fiumi non è coperta. Non è il luogo giusto? Modifica il testo di ricerca e invia di nuovo. Risultati © i contributori di OpenStreetMap.",
+        "data": {
+          "result": "Luogo",
+          "query": "Ricerca"
+        }
       }
     },
     "error": {
-      "cannot_connect": "Impossibile connettersi a seatemperatures.net. Controlla la tua connessione internet.",
+      "search_failed": "La ricerca dei luoghi non ha risposto. Riprova più tardi.",
+      "not_found": "Nessun luogo trovato. Controlla l'ortografia o prova con una località vicina.",
+      "cannot_connect": "Impossibile connettersi a NOAA. Riprova più tardi.",
+      "no_sea": "Non c'è una temperatura del mare vicino a questo luogo. Scegli un luogo più vicino al mare.",
       "unknown": "Errore imprevisto."
     },
     "abort": {
@@ -29,7 +32,7 @@
     "step": {
       "init": {
         "title": "Intervallo di aggiornamento",
-        "description": "Con quale frequenza viene recuperata la temperatura del mare. Due ore sono sufficienti: il sito pubblica una misurazione al giorno.",
+        "description": "Con quale frequenza viene recuperata la temperatura del mare. Due ore sono sufficienti: NOAA pubblica una misurazione al giorno.",
         "data": {
           "scan_interval_hours": "Intervallo di aggiornamento (ore)"
         }

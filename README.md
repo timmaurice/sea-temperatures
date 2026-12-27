@@ -7,18 +7,18 @@
 [![GH-code-size](https://img.shields.io/github/languages/code-size/timmaurice/sea-temperatures.svg?style=flat-square)](https://github.com/timmaurice/sea-temperatures)
 ![GitHub](https://img.shields.io/github/license/timmaurice/sea-temperatures?style=flat-square)
 
-This custom integration for Home Assistant fetches sea temperatures directly from [seatemperatures.net](https://seatemperatures.net). **It comes fully bundled with a beautiful custom Lovelace card!**
+This custom integration for Home Assistant shows the sea temperature at any coast in the world, using the daily satellite and buoy readings of [NOAA](https://www.ncei.noaa.gov/products/optimum-interpolation-sst), the US ocean agency. **It comes fully bundled with a beautiful custom Lovelace card!**
 
 <img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/frontend/image.png" alt="Card Screenshot" width="500px" />
 
-> Today's sea temperature, the 10-year average, and a 30-day trend for 19,259 coastal locations, lakes, and rivers around the world.
+> Today's sea temperature, the 10-year average, and a 30-day trend for any point on or near the sea.
 
 ## Features
 
-- **Global Coverage**: Select coastal locations from around the world.
-- **Detailed Attributes**: Provides today's temperature alongside current site data such as yesterday, 10-year averages, and a 30-day chart. A `last_week` value is exposed only when it can be derived from the published 30-day series.
+- **Global Coverage**: Search for any beach, town or island near the sea.
+- **Detailed Attributes**: Provides today's temperature alongside yesterday, last week, 10-year averages, and a 30-day chart.
 - **Device per Place**: Creates a dedicated device in Home Assistant for each monitored location.
-- **Bundled Custom Card**: Displays current temperatures, a trend indicator (↑/↓/→) against the site's own published `yesterday` value, and a 30-day D3 historical area chart.
+- **Bundled Custom Card**: Displays current temperatures, a trend indicator (↑/↓/→) against the `yesterday` value, and a 30-day D3 historical area chart.
 - **Touch Friendly**: The chart is scrubbable by touch and pen as well as by mouse, without blocking page scrolling.
 - **Accessible**: Place rows are focusable and keyboard-operable, and both the row and the chart expose screen-reader summaries.
 - **Bathing Scale** (optional): Rates how the water feels for a swim. It only looks at the temperature, not at waves, currents or water quality.
@@ -61,14 +61,22 @@ Configuration is done entirely through the Home Assistant UI.
 
 1.  Go to **Settings** -> **Devices & Services**.
 2.  Click **Add Integration** and search for "Sea Temperature".
-    1. **Step 1: Select Continent**: Choose the continent of your desired location.
-    2. **Step 2: Select Country**: Choose the country.
-    3. **Step 3: Select Place**: Choose the specific location/beach.
-3.  Click **Submit**.
+3.  Search for a beach, town or island, for example "Corfu, Greece", and click **Submit**. The search text is sent to [OpenStreetMap](https://www.openstreetmap.org/copyright).
+4.  Pick the place from the results and click **Submit**.
+
+The readings come from a grid with cells about 28 km wide. The integration uses
+the nearest cell with a sea temperature, up to about 100 km away, so the water
+right at the beach can be warmer or colder. NOAA publishes one reading a day,
+about two days later; the `date` attribute tells which day it is for. Inland
+lakes and rivers are mostly not covered.
+
+Places added before version 4.0 keep their sensor and history. They are moved to
+the nearest grid cell automatically. A place that can't be moved shows an error:
+remove it and add it again under the same name.
 
 ### 2. Changing the Update Interval
 
-The integration polls every **2 hours** by default - the site publishes one
+The integration polls every **2 hours** by default - NOAA publishes one
 reading a day, so there is little to gain from polling harder. To change it, go
 to **Settings** -> **Devices & Services** -> **Sea Temperatures** -> **Configure**
 and set the interval (1-24 hours). The entry reloads itself; nothing is deleted,
@@ -152,13 +160,13 @@ show_country: true
 
 For each configured place, the following sensor will be created:
 
-| Sensor          | Description                        | Attributes                                                                                                                                                                      | Example Value |
-| :-------------- | :--------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------ |
-| **Temperature** | The current sea temperature today. | `yesterday`, `last_week` (when derivable from the 30-day chart), `date`, `average_min`, `average_max`, `average_avg`, `charts`, `continent`, `country`, `area`, `place`, `path` | `21.5`        |
+| Sensor          | Description                 | Attributes                                                                                                                                                                       | Example Value |
+| :-------------- | :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------ |
+| **Temperature** | The latest sea temperature. | `yesterday`, `last_week`, `date`, `average_min`, `average_max`, `average_avg`, `charts`, `place`, `country`, `area`, and for places added before version 4.0 `continent`, `path` | `21.5`        |
 
 The sensor is named after its device class in your Home Assistant language, so it shows up as "Island of Sylt Temperature" in English and "Island of Sylt Temperatur" in German. Its icon is Home Assistant's default for temperature sensors. The entity ID (`sensor.seatemperatures_<place>_today`) is the same in every language, and a rename or custom icon you set in the UI still takes precedence.
 
-`last_year` has been replaced by the `average_avg` (10-year average) attribute to align with the current SeaTemperatures.net layout.
+`last_year` has been replaced by the 10-year averages (minimum, maximum and mean of this calendar day in the last 10 years: `average_min`, `average_max`, `average_avg`).
 
 The `charts` attribute holds the 30-day series as `charts.last_thirty` with `labels` and `series`. Labels are full ISO calendar dates (`YYYY-MM-DD`); earlier releases emitted `MM-DD`, which the card still accepts when reading a restored state.
 
@@ -188,7 +196,7 @@ This repository includes a standard Home Assistant Devcontainer.
 
 The Playwright suite drives a real Home Assistant from this repository's `docker-compose.yml`
 (port 8125). It works from a fresh clone and needs Docker, **Node 22 or newer** and outbound
-network access (the config flow reads the location list from seatemperatures.net):
+network access (the config flow looks the place up at OpenStreetMap and NOAA):
 
 ```bash
 npm ci

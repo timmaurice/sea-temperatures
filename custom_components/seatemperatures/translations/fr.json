@@ -2,23 +2,26 @@
   "config": {
     "step": {
       "user": {
-        "title": "Sélectionner le continent",
-        "description": "Veuillez sélectionner le continent de la zone que vous souhaitez surveiller.",
-        "data": { "continent": "Continent" }
+        "title": "Rechercher un lieu",
+        "description": "Saisissez une plage, une ville ou une île, par exemple « Corfou, Grèce ». Le texte de recherche est envoyé à OpenStreetMap.",
+        "data": {
+          "query": "Recherche"
+        }
       },
-      "country": {
-        "title": "Sélectionner le pays",
-        "description": "Veuillez sélectionner le pays où se trouve la zone.",
-        "data": { "country": "Pays" }
-      },
-      "place": {
-        "title": "Sélectionner le lieu",
-        "description": "Veuillez sélectionner le lieu que vous souhaitez surveiller.",
-        "data": { "place": "Lieu" }
+      "pick": {
+        "title": "Choisir un lieu",
+        "description": "La température de la mer la plus proche dans un rayon d'environ 100 km est utilisée. La plupart des lacs et rivières ne sont pas couverts. Ce n'est pas le bon lieu ? Modifiez le texte de recherche et validez à nouveau. Résultats © les contributeurs d'OpenStreetMap.",
+        "data": {
+          "result": "Lieu",
+          "query": "Recherche"
+        }
       }
     },
     "error": {
-      "cannot_connect": "Échec de la connexion à seatemperatures.net. Veuillez vérifier votre connexion Internet.",
+      "search_failed": "La recherche de lieux n'a pas répondu. Veuillez réessayer plus tard.",
+      "not_found": "Aucun lieu trouvé. Vérifiez l'orthographe ou essayez une ville voisine.",
+      "cannot_connect": "Échec de la connexion à NOAA. Veuillez réessayer plus tard.",
+      "no_sea": "Aucune température de la mer n'est disponible près de ce lieu. Choisissez un lieu plus proche de la mer.",
       "unknown": "Erreur inattendue."
     },
     "abort": {
@@ -29,7 +32,7 @@
     "step": {
       "init": {
         "title": "Intervalle de mise à jour",
-        "description": "Fréquence de récupération de la température de la mer. Deux heures suffisent : le site publie une mesure par jour.",
+        "description": "Fréquence de récupération de la température de la mer. Deux heures suffisent : NOAA publie une mesure par jour.",
         "data": {
           "scan_interval_hours": "Intervalle de mise à jour (heures)"
         }
