@@ -75,6 +75,9 @@ sea temperature comes from [Open-Meteo](https://open-meteo.com) (CC BY 4.0)
 instead: calculated, for today, and without the 10-year average. It can differ by
 a few degrees near river mouths. The integration returns to NOAA by itself.
 
+Without a 10-year average, the card shows the low, high and average of the last
+30 days instead.
+
 **Lakes** mostly use two other sources, whose values are calculated, not measured:
 
 - Lakes in and around the Alps: [Alplakes](https://www.alplakes.eawag.ch) by Eawag (CC BY 4.0), about 125 lakes. One value for the whole lake at 1 m depth, so the water at the shore can be several degrees warmer in spring.

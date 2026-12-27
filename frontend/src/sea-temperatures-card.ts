@@ -216,7 +216,10 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
   /** The stats grid collapses when a place has none of the three values. */
   private _hasStats(place?: SeaTemperatureData): boolean {
     if (!place) return true;
-    return [place.yesterday, place.last_week, place.average_avg].some((value) => value !== undefined);
+    return (
+      [place.yesterday, place.last_week, place.average_avg].some((value) => value !== undefined) ||
+      this._hasChart(place)
+    );
   }
 
   /**
@@ -507,7 +510,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
                             <div class="stats-grid">
                               ${this._renderStat(localize(this.hass, 'card.yesterday'), place.yesterday, place.unit)}
                               ${this._renderStat(localize(this.hass, 'card.last_week'), place.last_week, place.unit)}
-                              ${this._renderStat(localize(this.hass, 'card.average_avg'), place.average_avg, place.unit)}
+                              ${this._renderStat(localize(this.hass, this._reference(place).label), this._reference(place).avg, place.unit)}
                             </div>
                           `
                         : ''
@@ -571,6 +574,22 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
         </div>
       </div>
     `;
+  }
+
+  /** Low, high and mean of this day in the last 10 years or, without that history, of the last 30 days. */
+  private _reference(place: SeaTemperatureData): { label: string; min?: string; max?: string; avg?: string } {
+    const { average_min: min, average_max: max, average_avg: avg } = place;
+    if (avg !== undefined) return { label: 'card.average_avg', min, max, avg };
+    const values = (this._chartData[place.entity_id] ?? []).map(({ value }) => value);
+    if (values.length < 2) return { label: 'card.month_avg' };
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const [low, high] = [Math.min(...values), Math.max(...values)];
+    return {
+      label: 'card.month_avg',
+      // One line is enough when nothing changed.
+      ...(low < high ? { min: String(low), max: String(high) } : {}),
+      avg: mean.toFixed(2),
+    };
   }
 
   private _renderStat(label: string, value?: string, unit?: string): TemplateResult {
@@ -721,8 +740,9 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       .range([margin.left, width - margin.right]);
 
     const allValues = [...data.map((d) => d.value)];
-    if (place.average_min) allValues.push(parseFloat(place.average_min));
-    if (place.average_max) allValues.push(parseFloat(place.average_max));
+    const reference = this._reference(place);
+    if (reference.min) allValues.push(parseFloat(reference.min));
+    if (reference.max) allValues.push(parseFloat(reference.max));
     const finalYExtent = extent(allValues) as [number, number];
     const padding = (finalYExtent[1] - finalYExtent[0]) * 0.1 || 1;
 
@@ -745,6 +765,12 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       .y1((d) => y(d.value))
       .curve(curveType);
 
+    // The mean can be close to the low or high; its label then moves off theirs.
+    const highest = y(parseFloat(reference.max ?? '')) + 10;
+    const lowest = y(parseFloat(reference.min ?? '')) - 10;
+    const labelY = (yPos: number, className?: string) =>
+      className === 'avg' && highest <= lowest ? Math.min(lowest, Math.max(highest, yPos)) : yPos;
+
     const renderRefLine = (val?: string, className?: string, label?: string) => {
       if (!val) return null;
       const v = parseFloat(val);
@@ -761,7 +787,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
           y1="${yPos}"
           y2="${yPos}"
         ></line>
-        ${displayText ? svg`<text class="ref-label ${className}" x="${width - margin.right + 4}" y="${yPos}" text-anchor="start">${displayText}</text>` : ''}
+        ${displayText ? svg`<text class="ref-label ${className}" x="${width - margin.right + 4}" y="${labelY(yPos, className)}" text-anchor="start">${displayText}</text>` : ''}
       `;
     };
 
@@ -818,9 +844,9 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
         stroke-width="2"
       ></path>
 
-      ${renderRefLine(place.average_min, 'min', localize(this.hass, 'card.min'))}
-      ${renderRefLine(place.average_max, 'max', localize(this.hass, 'card.max'))}
-      ${renderRefLine(place.average_avg, 'avg', localize(this.hass, 'card.avg'))}
+      ${renderRefLine(reference.min, 'min', localize(this.hass, 'card.min'))}
+      ${renderRefLine(reference.max, 'max', localize(this.hass, 'card.max'))}
+      ${renderRefLine(reference.avg, 'avg', localize(this.hass, 'card.avg'))}
 
       ${minPoint ? svg`<circle class="extrema-dot min" cx="${x(minPoint.date)}" cy="${y(minPoint.value)}" r="3"></circle>` : ''}
       ${maxPoint ? svg`<circle class="extrema-dot max" cx="${x(maxPoint.date)}" cy="${y(maxPoint.value)}" r="3"></circle>` : ''}

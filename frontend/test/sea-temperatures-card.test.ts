@@ -626,6 +626,31 @@ describe('SeaTemperaturesCard', () => {
         localize: (key: string) => key,
       }) as unknown as HomeAssistant;
 
+    it('shows 30-day values while there is no 10-year average', async () => {
+      const show = async (attributes: Record<string, unknown>) => {
+        const state = stateWithLabels(['2026-03-11', '2026-03-12', '2026-03-13', '2026-03-14'], [20, 20, 20, 24]);
+        const card = new SeaTemperaturesCard();
+        card.setConfig({ type: 'custom:sea-temperatures-card', places: [{ device: 'device-1' }] });
+        card.hass = hassWith({ ...state, attributes: { ...state.attributes, ...attributes } });
+        document.body.appendChild(card);
+        await card.updateComplete;
+        const texts = (selector: string) =>
+          [...card.shadowRoot!.querySelectorAll(selector)].map((el) => el.textContent?.trim());
+        const result = { stats: texts('.stat-item span'), lines: texts('.ref-label') };
+        card.remove();
+        return result;
+      };
+
+      expect(await show({})).toEqual({
+        stats: ['30-Day Avg', '21°C'],
+        lines: ['Min 20.0°C', 'Max 24.0°C', 'Avg 21.0°C'],
+      });
+      expect(await show({ average_min: 17, average_max: 25, average_avg: 22 })).toEqual({
+        stats: ['10-Year Avg', '22°C'],
+        lines: ['Min 17.0°C', 'Max 25.0°C', 'Avg 22.0°C'],
+      });
+    });
+
     it('recomputes the series when the charts attribute changes', async () => {
       const card = new SeaTemperaturesCard();
       card.setConfig({
