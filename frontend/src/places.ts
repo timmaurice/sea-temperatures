@@ -14,6 +14,8 @@ export const BATHING_LEVELS = [
 
 export interface SeaTemperatureData {
   name: string;
+  /** Without area and country, for the small card and the badge. */
+  short_name: string;
   country?: string;
   temperature: string;
   yesterday?: string;
@@ -41,6 +43,7 @@ export function isSuitablePlace(hass: HomeAssistant | undefined, entityId: strin
 function problemPlace(target: string, customName: string | undefined, problem: EntityProblem): SeaTemperatureData {
   return {
     name: customName || target,
+    short_name: customName || target,
     temperature: '',
     entity_id: target,
     // Sorts with the unavailable places, at the end of the list.
@@ -113,6 +116,7 @@ export function computePlaces(
       const isUnavailable = tempEntity.state === 'unavailable' || tempEntity.state === 'unknown';
       const device = deviceId ? hass.devices[deviceId] : undefined;
       const baseName = device?.name_by_user || device?.name || attr.friendly_name || 'Unknown';
+      const name = customName || baseName;
       const isFahrenheit = attr.unit_of_measurement === '°F' || attr.unit_of_measurement === 'F';
       const convert = (val: unknown) => {
         if (val === undefined || val === null || isNaN(parseFloat(String(val)))) return undefined;
@@ -121,8 +125,13 @@ export function computePlaces(
       };
 
       places.push({
-        name: customName || baseName,
-        country: config.show_country && attr.country ? String(attr.country) : undefined,
+        name,
+        short_name: customName || device?.name_by_user || String(attr.place || name),
+        // The name of a new place ends in the country already.
+        country:
+          config.show_country && attr.country && !name.includes(String(attr.country))
+            ? String(attr.country)
+            : undefined,
         temperature: tempEntity.state,
         yesterday: convert(attr.yesterday),
         last_week: convert(attr.last_week),

@@ -144,7 +144,7 @@ abstract class SeaTemperaturesLauncher extends LitElement {
         >${hasReading ? `${this._degrees(value, digits)}°` : html`<ha-icon icon="mdi:waves"></ha-icon>`}</span
       >
       <span class="info"
-        >${showName ? html`<span class="name">${place.name}</span>` : nothing}<span class="facts"
+        >${showName ? html`<span class="name">${place.short_name}</span>` : nothing}<span class="facts"
           >${facts.map((fact) => html`<span class="fact">${fact}</span>`)}</span
         ></span
       >

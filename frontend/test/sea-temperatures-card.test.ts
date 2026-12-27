@@ -305,6 +305,22 @@ describe('SeaTemperaturesCard', () => {
       card.remove();
     });
 
+    it.each([
+      ['Corfu (Ionian Islands, Greece)', null],
+      ['Corfu', 'Greece'],
+    ])('names the country of %s once', async (name, country) => {
+      const card = await setupCard({ show_country: true });
+      const sensor = card.hass.states['sensor.sea_temp_sensor'];
+      card.hass = {
+        ...card.hass,
+        devices: { 'device-1': { id: 'device-1', name } },
+        states: { 'sensor.sea_temp_sensor': { ...sensor, attributes: { ...sensor.attributes, country: 'Greece' } } },
+      } as HomeAssistant;
+      await card.updateComplete;
+      expect(card.shadowRoot?.querySelector('.place-country')?.textContent ?? null).toBe(country);
+      card.remove();
+    });
+
     it('leaves the bathing scale out while the place is unavailable', async () => {
       const card = await setupCard({ show_bathing: true });
       const sensor = card.hass.states['sensor.sea_temp_sensor'];

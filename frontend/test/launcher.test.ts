@@ -89,6 +89,17 @@ describe(TILE, () => {
     expect(texts(el, '.name')).toEqual(['Sylt', 'Holiday']);
   });
 
+  it('leaves area and country to the tooltip, but keeps a name the user gave', async () => {
+    const hass = makeHass({ [CORFU]: { attributes: { place: 'Corfu' } } });
+    hass.devices.corfu = { id: 'corfu', name: 'Corfu (Ionian Islands, Greece)' };
+    const el = await mount(TILE, { places: [CORFU] }, hass);
+    expect(text(el, '.name')).toBe('Corfu');
+    expect($(el, 'button')!.title).toContain('Corfu (Ionian Islands, Greece): ');
+
+    hass.devices.corfu = { ...hass.devices.corfu, name_by_user: 'Our beach' };
+    expect(text(await mount(TILE, { places: [CORFU] }, hass), '.name')).toBe('Our beach');
+  });
+
   it('says so without a reading, a known place or any place', async () => {
     const silent = await mount(TILE, { places: [SYLT] }, makeHass({ [SYLT]: { state: 'unavailable' } }));
     expect(texts(silent, '.fact')).toEqual(['No data']);
