@@ -52,6 +52,18 @@
       "unavailable": "{entity} no está disponible."
     }
   },
+  "launcher": {
+    "no_data": "Sin datos",
+    "select": "Seleccione un lugar",
+    "empty": "Aún no hay lugares configurados.",
+    "close": "Cerrar",
+    "editor": {
+      "place": "Lugar",
+      "name": "Nombre (Opcional)",
+      "show_name": "Mostrar el nombre",
+      "card": "Tarjeta en el diálogo"
+    }
+  },
   "common": {
     "errors": {
       "no_places": "Debes definir al menos un lugar.",

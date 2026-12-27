@@ -52,6 +52,18 @@
       "unavailable": "{entity} is unavailable."
     }
   },
+  "launcher": {
+    "no_data": "No data",
+    "select": "Select a place",
+    "empty": "No places set up yet.",
+    "close": "Close",
+    "editor": {
+      "place": "Place",
+      "name": "Name (Optional)",
+      "show_name": "Show the name",
+      "card": "Card in the dialog"
+    }
+  },
   "common": {
     "errors": {
       "no_places": "You need to define at least one place.",
