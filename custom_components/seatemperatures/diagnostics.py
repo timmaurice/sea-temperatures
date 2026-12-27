@@ -15,8 +15,7 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a config entry.
 
     Nothing here is redacted, and that is deliberate: the entry stores a public
-    place name and the centre of a sea grid cell about 28 km wide, not the exact
-    place, and the coordinator holds published sea temperatures.
+    place name and the centre of a lake or grid cell, not the exact place, and the coordinator holds published sea temperatures.
     There are no credentials and no account identifiers to hide.
 
     The 30-day chart is summarised rather than dumped - a diagnostics download

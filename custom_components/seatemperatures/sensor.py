@@ -14,14 +14,17 @@ from homeassistant.util import slugify
 
 from . import build_unique_id, entry_location_key
 from .const import (
+    ATTRIBUTIONS,
     CONF_AREA,
     CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_DISPLAY_NAME,
     CONF_PATH,
     CONF_PLACE,
+    CONF_SOURCE,
     DOMAIN,
-    SOURCE_INFO_URL,
+    NOAA_INFO_URL,
+    SOURCE_INFO_URLS,
 )
 from .coordinator import SeaTemperatureConfigEntry, SeaTemperatureCoordinator
 
@@ -80,6 +83,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         self._place_name = entry.data.get(CONF_PLACE, "Unknown")
         # Shared with the unique_id migration, so both sides agree on the id.
         self._location_key = entry_location_key(entry)
+        self._attr_attribution = ATTRIBUTIONS.get(entry.data.get(CONF_SOURCE))
 
         place_prefix = slugify(self._place_name)
 
@@ -142,5 +146,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
             "name": self._entry.data.get(CONF_DISPLAY_NAME) or self._place_name,
             "manufacturer": "Sea Temperatures",
             "model": "Sea Temperature Monitor",
-            "configuration_url": SOURCE_INFO_URL,
+            "configuration_url": SOURCE_INFO_URLS.get(
+                self._entry.data.get(CONF_SOURCE), NOAA_INFO_URL
+            ),
         }

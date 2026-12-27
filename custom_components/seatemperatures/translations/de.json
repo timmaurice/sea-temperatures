@@ -10,7 +10,7 @@
       },
       "pick": {
         "title": "Ort auswählen",
-        "description": "Verwendet wird die nächstgelegene Meerestemperatur im Umkreis von etwa 100 km. Seen und Flüsse sind meist nicht abgedeckt. Nicht der richtige Ort? Ändern Sie den Suchtext und senden Sie erneut ab. Suchergebnisse © OpenStreetMap-Mitwirkende.",
+        "description": "Verwendet wird die nächstgelegene Meerestemperatur im Umkreis von etwa 100 km. Bei großen Seen und Seen in den Alpen sind die Werte berechnet, nicht gemessen. Nicht der richtige Ort? Ändern Sie den Suchtext und senden Sie erneut ab. Suchergebnisse © OpenStreetMap-Mitwirkende.",
         "data": {
           "result": "Ort",
           "query": "Suche"
@@ -21,7 +21,7 @@
       "search_failed": "Die Ortssuche hat nicht geantwortet. Bitte versuchen Sie es später erneut.",
       "not_found": "Kein Ort gefunden. Prüfen Sie die Schreibweise oder versuchen Sie es mit einem Ort in der Nähe.",
       "cannot_connect": "Verbindung zu NOAA fehlgeschlagen. Bitte versuchen Sie es später erneut.",
-      "no_sea": "In der Nähe dieses Ortes gibt es keine Meerestemperatur. Wählen Sie einen Ort näher am Meer.",
+      "no_sea": "Für diesen Ort gibt es keine Wassertemperatur. Kleine Seen außerhalb der Alpen sind nicht abgedeckt.",
       "unknown": "Unerwarteter Fehler."
     },
     "abort": {

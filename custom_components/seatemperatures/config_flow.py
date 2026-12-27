@@ -95,16 +95,17 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             place = self._places[int(user_input[CONF_RESULT])]
             try:
-                cell = await SeaTemperatureAPI(self.hass).find_sea_cell(
-                    place.latitude, place.longitude
+                water = await SeaTemperatureAPI(self.hass).find_water(
+                    place.latitude, place.longitude, place.is_lake
                 )
             except SeaTemperatureError:
                 errors["base"] = "cannot_connect"
             else:
-                if cell is not None:
+                if water is not None:
                     # With the name in it, two beaches in one cell can both be added.
                     await self.async_set_unique_id(
-                        f"{cell[0]}_{cell[1]}_{slugify(place.name)}"
+                        f"{water[CONF_LATITUDE]}_{water[CONF_LONGITUDE]}"
+                        f"_{slugify(place.name)}"
                     )
                     self._abort_if_unique_id_configured()
 
@@ -115,8 +116,7 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             CONF_AREA: place.area,
                             CONF_PLACE: place.name,
                             CONF_DISPLAY_NAME: place.display_name,
-                            CONF_LATITUDE: cell[0],
-                            CONF_LONGITUDE: cell[1],
+                            **water,
                         },
                     )
                 errors[CONF_RESULT] = "no_sea"
