@@ -6,7 +6,6 @@ import nodeResolve from '@rollup/plugin-node-resolve';
 import json from '@rollup/plugin-json';
 import { compile } from 'sass';
 import litCss from 'rollup-plugin-lit-css';
-import { string } from 'rollup-plugin-string';
 import pkg from './package.json' with { type: 'json' };
 
 const dev = process.env.ROLLUP_WATCH === 'true';
@@ -68,10 +67,5 @@ export default {
       inlineSources: dev,
     }),
     !dev && terser(),
-    string({
-      include: '**/*.svg',
-      // Exclude node_modules to avoid conflicts
-      exclude: '**/node_modules/**',
-    }),
   ],
 };

@@ -112,24 +112,24 @@ abstract class SeaTemperaturesLauncher extends LitElement {
     // The rating comes first: what does not fit into a narrow row is left out.
     return [
       localize(this.hass, `card.bathing.${level.key}`),
-      ...(delta === undefined ? [] : [`${arrow} ${this._degrees(Math.abs(delta), 1)}${place.unit}`]),
+      ...(delta === undefined ? [] : [`${arrow} ${this._degrees(Math.abs(delta))}${place.unit}`]),
     ];
   }
 
-  private _degrees(value: number, digits: number): string {
-    return formatNumber(value, this.hass, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  private _degrees(value: number): string {
+    return formatNumber(value, this.hass, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   }
 
   /** A place as a button: the reading on a disc in its bathing colour, the name and the facts. */
   protected _renderPlace(
     config: PlaceConfig,
     place: SeaTemperatureData,
-    { kind, digits, showName = true }: { kind: string; digits: number; showName?: boolean },
+    { kind, showName = true }: { kind: string; showName?: boolean },
   ): TemplateResult {
     const facts = this._facts(place);
     const hasReading = isNumeric(place.temperature);
     const value = Number(place.temperature);
-    const reading = hasReading ? [`${this._degrees(value, 1)}${place.unit}`] : [];
+    const reading = hasReading ? [`${this._degrees(value)}${place.unit}`] : [];
     const label = `${place.name}: ${[...reading, ...facts].join(', ')}`;
     const color = bathingLevel(place)?.color;
     return html`<button
@@ -141,7 +141,7 @@ abstract class SeaTemperaturesLauncher extends LitElement {
       @click=${() => this._open(config, place.name)}
     >
       <span class="reading"
-        >${hasReading ? `${this._degrees(value, digits)}°` : html`<ha-icon icon="mdi:waves"></ha-icon>`}</span
+        >${hasReading ? `${this._degrees(value)}°` : html`<ha-icon icon="mdi:waves"></ha-icon>`}</span
       >
       <span class="info"
         >${showName ? html`<span class="name">${place.short_name}</span>` : nothing}<span class="facts"
@@ -232,7 +232,7 @@ export class SeaTemperaturesTileCard extends SeaTemperaturesLauncher implements 
       ${this._read(places).map((place, index) =>
         place.problem
           ? html`<div class="row hint">${this._renderHint(place)}</div>`
-          : this._renderPlace(places[index], place, { kind: 'row', digits: 1 }),
+          : this._renderPlace(places[index], place, { kind: 'row' }),
       )}
       ${places.length ? nothing : html`<div class="row hint">${localize(this.hass, 'launcher.empty')}</div>`}
     </ha-card>`;
@@ -265,7 +265,6 @@ export class SeaTemperaturesBadge extends SeaTemperaturesLauncher {
     }
     return this._renderPlace(config, place, {
       kind: 'badge',
-      digits: 0,
       showName: this._config!.show_name !== false,
     });
   }
@@ -282,7 +281,9 @@ abstract class SeaTemperaturesLauncherEditor extends LitElement implements Lovel
   protected abstract readonly _badge: boolean;
 
   public setConfig(config: LauncherConfig): void {
-    this._config = config;
+    // A single place instead of a list shows every place, as an empty list does.
+    const { places, ...rest } = config;
+    this._config = Array.isArray(places) ? config : rest;
   }
 
   public schema(): Record<string, unknown>[] {

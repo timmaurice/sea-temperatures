@@ -127,8 +127,13 @@ ha-card {
   }
 
   .reading {
-    width: 26px;
+    // Wide enough for a tenth of a degree: rounded, 20.6 °C would be "21°" and still rated cold.
+    width: auto;
+    min-width: 26px;
     height: 26px;
+    padding: 0 5px;
+    box-sizing: border-box;
+    border-radius: 13px;
     margin-inline-start: -3px;
     font-size: 11px;
     --mdc-icon-size: 16px;

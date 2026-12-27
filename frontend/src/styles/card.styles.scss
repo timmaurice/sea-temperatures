@@ -193,8 +193,7 @@ $max-color: #ff9800;
   transform: translateX(-50%);
 }
 
-.stats-grid,
-.averages-grid {
+.stats-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
@@ -241,30 +240,10 @@ $max-color: #ff9800;
   }
 }
 
-.averages-section {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--divider-color);
-}
-
-.averages-header {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--secondary-text-color);
-  margin-bottom: 8px;
-  text-align: center;
-}
-
 .current-trend {
   font-size: 1rem;
   margin-left: 8px;
   margin-top: 0;
-}
-
-.warning {
-  color: var(--error-color);
-  padding: 8px;
-  text-align: center;
 }
 
 // A place that could not be resolved says so here instead of leaving a blank row.
@@ -456,8 +435,7 @@ ha-card.narrow {
   }
 
   // `auto-fill` keeps the tiles where they were wherever they still fit.
-  .stats-grid,
-  .averages-grid {
+  .stats-grid {
     grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
   }
 

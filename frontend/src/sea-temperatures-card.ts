@@ -15,6 +15,7 @@ import {
   SeaTemperatureData,
   bathingLevel,
   computePlaces,
+  fromCelsius,
   isSuitablePlace,
   toCelsius,
   trendDelta,
@@ -360,17 +361,13 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       const series = charts?.last_thirty?.series;
       if (!Array.isArray(labels) || !Array.isArray(series) || labels.length !== series.length) return;
 
-      const isFahrenheit =
-        entity?.attributes?.unit_of_measurement === '°F' || entity?.attributes?.unit_of_measurement === 'F';
-
       const points = labels
         .map((label, index) => {
           const date = this._parseChartLabel(label, now);
           if (!date) return undefined;
 
-          let value = parseFloat(String(series[index]));
+          const value = fromCelsius(parseFloat(String(series[index])), entity?.attributes?.unit_of_measurement);
           if (isNaN(value)) return undefined;
-          if (isFahrenheit) value = Math.round((value * 1.8 + 32) * 100) / 100;
 
           return { date, value };
         })
@@ -550,7 +547,6 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
   private _renderBathing(place: SeaTemperatureData): TemplateResult {
     if (!isNumeric(place.temperature)) return html``;
 
-    const isFahrenheit = place.unit === '°F' || place.unit === 'F';
     const celsius = toCelsius(place);
     const level = bathingLevel(place)!.key;
     const position = (degrees: number) =>
@@ -568,7 +564,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
           ${limits.map(
             (limit) =>
               html`<span class="bathing-limit" style="left: ${position(limit)}"
-                >${Math.round(isFahrenheit ? limit * 1.8 + 32 : limit)}°</span
+                >${Math.round(fromCelsius(limit, place.unit))}°</span
               >`,
           )}
         </div>

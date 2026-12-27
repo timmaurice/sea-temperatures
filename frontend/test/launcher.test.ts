@@ -83,6 +83,26 @@ describe(TILE, () => {
     expect(texts(el, '.fact')).toEqual(['Cold', '→ 0.0°F']);
   });
 
+  it('reads a sensor that is set to Kelvin', async () => {
+    const hass = makeHass({ [CORFU]: { state: '291.15', attributes: { unit_of_measurement: 'K' } } });
+    const el = await mount(TILE, { places: [CORFU] }, hass);
+    expect(texts(el, '.fact')).toEqual(['Cold', '↑ 1.0K']);
+  });
+
+  it('says so for an empty row and keeps the others clickable', async () => {
+    const el = await mount(TILE, { places: [null, {}, SYLT] });
+    expect(texts(el, '.hint')).toEqual(['Place not found', 'Place not found']);
+    expect((await open(el))._config.places).toEqual([SYLT]);
+  });
+
+  it('has an editor that survives a place without a list', async () => {
+    const editor = document.createElement(`${TILE}-editor`) as Launcher & { schema(): { name: string }[] };
+    editor.setConfig({ type: `custom:${TILE}`, places: SYLT });
+    expect(editor.schema()[0].name).toBe('places');
+    editor.setConfig({ type: `custom:${TILE}`, places: [{ device: 'corfu' }] });
+    expect(editor.schema()[0].name).toBe('card');
+  });
+
   it('has a row per place: the picked order, or every place of this integration', async () => {
     expect(texts(await mount(TILE), '.name')).toEqual(['Corfu', 'Sylt']);
     const el = await mount(TILE, { places: [SYLT, { device: 'corfu', name: 'Holiday' }] });
@@ -127,9 +147,11 @@ describe(TILE, () => {
 });
 
 describe(BADGE, () => {
-  it('shows a rounded reading with name and facts', async () => {
-    const el = await mount(BADGE, { place: SYLT });
-    expect(text(el, '.reading')).toBe('4°');
+  it('shows a reading that matches its rating, with the name', async () => {
+    // Rounded to 21° it would be refreshing.
+    const el = await mount(BADGE, { place: SYLT }, makeHass({ [SYLT]: { state: '20.6' } }));
+    expect(text(el, '.reading')).toBe('20.6°');
+    expect(texts(el, '.fact')[0]).toBe('Cold');
     expect(text(el, '.name')).toBe('Sylt');
   });
 

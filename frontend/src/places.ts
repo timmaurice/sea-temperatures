@@ -31,6 +31,12 @@ export interface SeaTemperatureData {
   problem?: EntityProblem;
 }
 
+/** A temperature in the unit a sensor is set to. Rounded: 21 °C is 69.80000000000001 °F otherwise. */
+export function fromCelsius(celsius: number, unit?: string): number {
+  if (unit === '°F' || unit === 'F') return Math.round((celsius * 1.8 + 32) * 100) / 100;
+  return unit === 'K' ? Math.round((celsius + 273.15) * 100) / 100 : celsius;
+}
+
 /** A sensor that reports a number and carries this integration's own attributes. */
 export function isSuitablePlace(hass: HomeAssistant | undefined, entityId: string): boolean {
   const resolved = resolveEntity(hass, entityId, { domain: 'sensor', numeric: true });
@@ -62,13 +68,14 @@ export function computePlaces(
   let allEntities: HassEntity[] | undefined;
 
   config.places.forEach((place: PlaceConfig) => {
-    const target = typeof place === 'string' ? place : place.device;
-    const customName = typeof place === 'object' ? place.name : undefined;
+    // An empty row in hand-written YAML is null; it then says that nothing was found.
+    const target = typeof place === 'string' ? place : (place?.device ?? '');
+    const customName = typeof place === 'object' ? place?.name : undefined;
 
     let tempEntity: HassEntity | undefined;
     let deviceId: string | undefined;
 
-    if (target && target.includes('.')) {
+    if (target.includes('.')) {
       // Target is an entity_id. A place has to be a numeric sensor: anything
       // else used to be dropped without a word, or rendered as its raw state
       // with a degree sign glued on ("on°C").
@@ -117,11 +124,9 @@ export function computePlaces(
       const device = deviceId ? hass.devices[deviceId] : undefined;
       const baseName = device?.name_by_user || device?.name || attr.friendly_name || 'Unknown';
       const name = customName || baseName;
-      const isFahrenheit = attr.unit_of_measurement === '°F' || attr.unit_of_measurement === 'F';
       const convert = (val: unknown) => {
         if (val === undefined || val === null || isNaN(parseFloat(String(val)))) return undefined;
-        const c = parseFloat(String(val));
-        return isFahrenheit ? String(Math.round((c * 1.8 + 32) * 100) / 100) : String(c);
+        return String(fromCelsius(parseFloat(String(val)), attr.unit_of_measurement));
       };
 
       places.push({
@@ -178,7 +183,8 @@ export function computePlaces(
 export function toCelsius(place: SeaTemperatureData): number {
   const value = Number(place.temperature);
   // Rounded: 69.8 °F would come out as 20.999999999999996 and miss the limit at 21.
-  return place.unit === '°F' || place.unit === 'F' ? Math.round((value - 32) / 0.018) / 100 : value;
+  if (place.unit === '°F' || place.unit === 'F') return Math.round((value - 32) / 0.018) / 100;
+  return place.unit === 'K' ? Math.round((value - 273.15) * 100) / 100 : value;
 }
 
 /** How the water feels for a swim, or undefined without a reading. */
