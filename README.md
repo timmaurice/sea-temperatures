@@ -9,7 +9,7 @@
 
 This custom integration for Home Assistant shows the sea temperature at any coast in the world, using the daily satellite and buoy readings of [NOAA](https://www.ncei.noaa.gov/products/optimum-interpolation-sst), the US ocean agency. **It comes fully bundled with a beautiful custom Lovelace card!**
 
-<img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/frontend/image.png" alt="Card Screenshot" width="500px" />
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-light.png" alt="The card with two beaches, each with its temperature, statistics and 30-day chart" width="500"></picture>
 
 > Today's sea temperature, the 10-year average, and a 30-day trend for any point on or near the sea.
 
@@ -161,9 +161,21 @@ sort_by: name
 show_country: true
 ```
 
+### Bathing Scale
+
+With `show_bathing: true`, the card rates how the water feels for a swim.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-bathing-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/card-bathing-light.png" alt="The card with a bathing scale for four places, from warm to dangerously cold" width="430"></picture>
+
 ### Badge and Small Card
 
 For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, the change since yesterday and how the water feels. A tap opens the full card in a dialog.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-light.png" alt="Three badges, each with a temperature, a name and how the water feels" width="430"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-light.png" alt="The small card with one row for each of four places" width="330"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/dialog-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/dialog-light.png" alt="The full card in a dialog over the dimmed dashboard" width="500"></picture>
 
 ```yaml
 type: custom:sea-temperatures-tile-card
@@ -233,6 +245,17 @@ npm run test:e2e
 
 Global setup starts the container, onboards the test user and adds a config entry when the
 instance has none. The same steps run in CI (job `e2e` in `.github/workflows/tests.yml`).
+
+</details>
+
+<details>
+<summary>Updating the screenshots</summary>
+
+The pictures in `docs/screenshots` show every version of the card in light and dark mode, with fixed demo data. With the same setup as for the end-to-end tests, this takes them all again:
+
+```bash
+npm run screenshots
+```
 
 </details>
 

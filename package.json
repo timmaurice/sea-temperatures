@@ -22,7 +22,8 @@
     "test": "NODE_ENV=production vitest run",
     "watch": "rollup -c -w",
     "pretest:e2e": "node scripts/ensure-deps.mjs",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "screenshots": "npm run build && playwright test -c playwright.screenshots.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
