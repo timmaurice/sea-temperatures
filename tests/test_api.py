@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
@@ -13,6 +15,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.seatemperatures.api import (
+    FrozenLakeError,
     SeaTemperatureAPI,
     SeaTemperatureError,
     _years_before,
@@ -52,7 +55,10 @@ MODEL = re.compile(re.escape(OPEN_METEO_URL))
 @pytest.fixture(autouse=True)
 def _no_card_registration(enable_custom_integrations: None):
     """The card registration in async_setup is not what is under test."""
-    with patch("custom_components.seatemperatures.async_setup", return_value=True):
+    with (
+        patch("custom_components.seatemperatures.async_setup", return_value=True),
+        patch("custom_components.seatemperatures.api.SEARCH_PAUSE", 0),
+    ):
         yield
 
 
@@ -268,11 +274,18 @@ def _lake(key: str, area: float, lat: float, lon: float, *filters: str) -> dict:
     }
 
 
+def _lake_answer(first: date, values: list[float]) -> dict:
+    times = [f"{first + timedelta(days=i)}T00:00:00+00:00" for i in range(len(values))]
+    return {"time": times, "variables": {"T": {"data": values}}}
+
+
 LAKES = [
     _lake("constance", 473, 47.629, 9.374),
     _lake("como", 146, 46.022, 9.266),
     _lake("lugano", 48.7, 45.99, 8.97),
     _lake("pond", 0.1, 47.55, 9.69, "satellite"),
+    _lake("garda", 370, 45.58, 10.63),
+    _lake("ledro", 2.2, 45.876, 10.752, "satellite"),
 ]
 COMO = {CONF_SOURCE: SOURCE_ALPLAKES, CONF_LAKE: "como"} | {
     CONF_LATITUDE: 46.022,
@@ -300,6 +313,84 @@ async def test_an_alpine_lake_is_found_from_its_shore(
 
     assert water[CONF_SOURCE] == SOURCE_ALPLAKES
     assert water[CONF_LAKE] == lake
+
+
+@pytest.mark.parametrize("is_lake", [True, False])
+async def test_a_lake_without_a_simulation_does_not_get_the_next_one(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, is_lake: bool
+) -> None:
+    """Lake Ledro lies 600 m above Lake Garda, and so does the village at it."""
+    aioclient_mock.get(LAKE_LIST, json=LAKES)
+    aioclient_mock.get(RECENT, json=LAND)
+    aioclient_mock.get(MODEL, json=_model(25, swing=8))
+
+    assert await SeaTemperatureAPI(hass).find_water(45.87, 10.77, is_lake) is None
+
+
+async def test_a_place_at_a_lake_does_not_get_a_far_sea_while_alplakes_is_down(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Velden would be tied to the Adriatic, 110 km away, for good."""
+    aioclient_mock.get(LAKE_LIST, status=503)
+    aioclient_mock.get(RECENT, json=_table((LATEST, 45.625, 13.625, 11.0)))
+
+    with pytest.raises(SeaTemperatureError):
+        await SeaTemperatureAPI(hass).find_water(46.613, 14.04)
+
+
+@pytest.mark.parametrize("mean", [0.0, -1.5])
+async def test_a_frozen_lake_is_not_called_unknown(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mean: float
+) -> None:
+    aioclient_mock.get(RECENT, json=LAND)
+    aioclient_mock.get(MODEL, json=_model(25, mean=mean))
+
+    with pytest.raises(FrozenLakeError):
+        await SeaTemperatureAPI(hass).find_water(61.3, 28.2, True)
+
+
+async def test_searches_wait_for_each_other(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Five entries after an upgrade must not ask at the same moment."""
+    aioclient_mock.get(SEARCH, json=[])
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    with (
+        patch("custom_components.seatemperatures.api.SEARCH_PAUSE", 1.1),
+        patch("custom_components.seatemperatures.api.asyncio.sleep", sleep),
+    ):
+        await asyncio.gather(
+            *(SeaTemperatureAPI(hass).search_places("x") for _ in range(3))
+        )
+
+    assert waits[0] <= 0
+    assert all(0.9 < wait <= 1.1 for wait in waits[1:])
+
+
+async def test_years_before_the_simulation_are_asked_for_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Lago di Caldonazzo only goes back to 2021."""
+    day = date(2026, 12, 27)
+    for years in range(1, 11):
+        past = _years_before(day, years)
+        url = re.compile(rf"/caldonazzo/{past:%Y%m%d}0000/")
+        if past.year > 2020:
+            aioclient_mock.get(url, json=_lake_answer(past, [float(years)] * 30))
+        else:
+            aioclient_mock.get(url, status=400)
+    api = SeaTemperatureAPI(hass)
+
+    with patch("custom_components.seatemperatures.api.ALPLAKES_PAUSE", 0):
+        await api.load_alplakes_history("caldonazzo", day)
+        assert api.alplakes_average(day) == {"min": 1.0, "max": 5.0, "avg": 3.0}
+        await api.load_alplakes_history("caldonazzo", day + timedelta(days=2))
+
+    assert len(_urls(aioclient_mock, LAKE_POINT)) == 10
 
 
 async def test_a_coast_near_the_alps_does_not_need_alplakes(
@@ -333,25 +424,21 @@ async def test_a_lake_near_a_coast_does_not_get_the_sea(
     water = await SeaTemperatureAPI(hass).find_water(53.42, 12.7, is_lake=True)
 
     (url,) = _urls(aioclient_mock, RECENT)
-    assert "(53.295):(53.545)" in url
+    # One cell: a range of any size would include the ones around it.
+    assert url.endswith("%5B(53.42)%5D%5B(12.7)%5D")
     # The second nearest point is the first that behaves like water.
     assert water[CONF_SOURCE] == SOURCE_OPEN_METEO
     assert (water[CONF_LATITUDE], water[CONF_LONGITUDE]) == (53.47, 12.7)
 
 
-@pytest.mark.parametrize("model", [{"swing": 8}, {"mean": -5.9}, {"mean": 0.0}])
-async def test_land_snow_and_impossible_lakes_are_refused(
+@pytest.mark.parametrize("model", [{"swing": 8}, {"mean": -5.9}])
+async def test_land_and_impossible_lakes_are_refused(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, model: dict
 ) -> None:
     aioclient_mock.get(RECENT, json=LAND)
     aioclient_mock.get(MODEL, json=_model(25, **model))
 
     assert await SeaTemperatureAPI(hass).find_water(-15.8, -69.4, True) is None
-
-
-def _lake_answer(first: date, values: list[float]) -> dict:
-    times = [f"{first + timedelta(days=i)}T00:00:00+00:00" for i in range(len(values))]
-    return {"time": times, "variables": {"T": {"data": values}}}
 
 
 async def test_an_alpine_lake_gets_its_average_in_the_background(
@@ -595,6 +682,44 @@ async def test_errors_can_be_corrected_in_the_form(
     await hass.async_block_till_done()
 
 
+async def test_a_far_sea_is_confirmed_first(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(SEARCH, json=[_found("Waren", "53.517", "12.68")])
+    aioclient_mock.get(RECENT, json=_table((LATEST, 54.125, 13.625, 5.0)))
+    aioclient_mock.get(HISTORY, json=_table())
+    aioclient_mock.get(LAKE_LIST, json=[])
+
+    flow_id = await _start(hass)
+    configure = hass.config_entries.flow.async_configure
+    await configure(flow_id, {"query": "Waren"})
+    result = await configure(flow_id, {"query": "Waren", "result": "0"})
+
+    assert result["step_id"] == "far"
+    assert result["description_placeholders"]["distance"] == "92"
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+    result = await configure(flow_id, {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+
+async def test_a_lake_is_offered_beside_the_town_of_the_same_name(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    lake = _found("Arendsee", "52.89", "11.47") | {"type": "lake, sinkhole"}
+    aioclient_mock.get(SEARCH, json=[_found("Arendsee", "52.88", "11.49"), lake])
+
+    result = await hass.config_entries.flow.async_configure(
+        await _start(hass), {"query": "Arendsee"}
+    )
+
+    assert _labels(result) == [
+        "Arendsee (Schleswig-Holstein, Germany)",
+        "💧 Arendsee (Schleswig-Holstein, Germany)",
+    ]
+
+
 # --- entries of the former data source -----------------------------------
 
 
@@ -638,15 +763,119 @@ async def test_an_older_entry_is_moved_to_its_grid_cell_once(
     assert len(_urls(aioclient_mock, re.compile(LEGACY_BASE_URL))) == 1
 
 
-async def test_an_older_entry_waits_while_the_former_site_is_down(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+@pytest.mark.parametrize(
+    "answer", [{"status": 404}, {"status": 503}, {"exc": aiohttp.ClientError("gone")}]
+)
+async def test_an_older_entry_goes_by_name_once_the_former_site_is_gone(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, answer: dict
 ) -> None:
+    aioclient_mock.get(LEGACY_BASE_URL + PATH, **answer)
+    aioclient_mock.get(SEARCH, json=[SYLT])
+    aioclient_mock.get(re.compile(r"sst%5Blast%5D"), json=CELLS)
+    aioclient_mock.get(re.compile(r"sst%5Blast-29:last%5D"), json=_month())
+    aioclient_mock.get(HISTORY, json=_table())
+
+    entry = await _setup_legacy(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.data[CONF_LATITUDE] == 54.875
+    # The entry says "Island of Sylt", which the search does not know.
+    assert "q=Sylt,+Germany&" in _urls(aioclient_mock, SEARCH)[0]
+
+
+@pytest.mark.parametrize("search", [{"status": 503}, {"json": []}])
+async def test_an_older_entry_keeps_trying_without_any_answer(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, search: dict
+) -> None:
+    """It may be the user's own network that is down."""
     aioclient_mock.get(LEGACY_BASE_URL + PATH, status=503)
+    aioclient_mock.get(SEARCH, **search)
 
     entry = await _setup_legacy(hass)
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
     assert CONF_LATITUDE not in entry.data
+
+
+async def _setup_named(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, status: int, area: str
+) -> MockConfigEntry:
+    """Set up an older entry of a town whose nearest sea is 90 km away."""
+    path = "/europe/germany/waren/"
+    aioclient_mock.get(LEGACY_BASE_URL + path, status=status, text="All locations")
+    aioclient_mock.get(MODEL, json=_model(25, swing=8))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        unique_id=path,
+        data={
+            CONF_PLACE: "Waren",
+            CONF_PATH: path,
+            CONF_AREA: area,
+            CONF_COUNTRY: "Germany",
+        },
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [(200, ConfigEntryState.SETUP_ERROR), (503, ConfigEntryState.SETUP_RETRY)],
+)
+async def test_an_older_lake_entry_never_gets_a_far_sea(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    status: int,
+    state: ConfigEntryState,
+) -> None:
+    aioclient_mock.get(SEARCH, json=[_found("Waren", "53.517", "12.68")])
+    # Only a request for an area around the town reaches the Baltic.
+    aioclient_mock.get(
+        re.compile(r"\(52\.517\):\(54\.517\)"),
+        json=_table((LATEST, 54.125, 13.625, 5.0)),
+    )
+    aioclient_mock.get(RECENT, json=LAND)
+
+    entry = await _setup_named(hass, aioclient_mock, status, "")
+
+    assert entry.state is state
+    assert CONF_LATITUDE not in entry.data
+
+
+async def test_the_area_picks_the_right_namesake(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(
+        re.compile(r"q=Waren,\+Mecklenburg,\+Germany&"),
+        json=[_found("Waren", "53.517", "12.68")],
+    )
+    aioclient_mock.get(RECENT, json=_table((LATEST, 53.625, 12.625, 5.0)))
+    aioclient_mock.get(HISTORY, json=_table())
+
+    entry = await _setup_named(hass, aioclient_mock, 200, "Mecklenburg")
+
+    assert entry.data[CONF_LATITUDE] == 53.625
+
+
+async def test_namesakes_in_an_unknown_area_are_not_guessed(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(re.compile(r"q=Waren,\+Lakes"), json=[])
+    aioclient_mock.get(
+        SEARCH,
+        json=[
+            _found("Waren", "53.517", "12.68"),
+            _found("Waren", "48.1", "11.6", "Bavaria"),
+        ],
+    )
+
+    entry = await _setup_named(hass, aioclient_mock, 200, "Lakes")
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert not _urls(aioclient_mock, RECENT)
 
 
 @pytest.mark.parametrize("page", ["<html>All locations</html>", LEGACY_PAGE])

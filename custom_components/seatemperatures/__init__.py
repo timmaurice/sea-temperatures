@@ -227,16 +227,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry.version,
         )
 
-        # The list that translated a place_id into a path is no longer published.
-        if not entry.data.get(CONF_PATH):
-            _LOGGER.error(
-                "SeaTemperatures entry %s is too old to be migrated. Remove and re-add the integration.",
-                entry.entry_id,
-            )
-            return False
-
+        # Entries from before the paths only have a place_id. They keep it, as
+        # their entity ids are built from it; the place is found by its name.
         hass.config_entries.async_update_entry(
-            entry, unique_id=entry.data[CONF_PATH], version=2
+            entry, unique_id=entry.data.get(CONF_PATH) or entry.unique_id, version=2
         )
 
     if entry.version < 4:

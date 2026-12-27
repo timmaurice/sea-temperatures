@@ -75,8 +75,12 @@ about two days later; the `date` attribute tells which day it is for.
 - Lakes in and around the Alps: [Alplakes](https://www.alplakes.eawag.ch) by Eawag (CC BY 4.0), about 125 lakes. One value for the whole lake at 1 m depth, so the water at the shore can be several degrees warmer in spring.
 - Other large lakes: the DWD ICON weather model by [Open-Meteo](https://open-meteo.com) (CC BY 4.0), without a 10-year average. Lakes too small for the model's grid cannot be added, and lakes close to freezing only once they are warmer.
 
+In the search results, lakes are marked with 💧. If the nearest sea is more than
+30 km from the place, you are asked first, as it may be at a lake or river that
+has no temperature of its own.
+
 Places added before version 4.0 keep their sensor and history. They are moved to
-the nearest grid cell automatically. A place that can't be moved shows an error:
+the nearest water automatically. A place that can't be moved shows an error:
 remove it and add it again under the same name.
 
 ### 2. Changing the Update Interval
@@ -169,7 +173,7 @@ With `show_bathing: true`, the card rates how the water feels for a swim.
 
 ### Badge and Small Card
 
-For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, the change since yesterday and how the water feels. A tap opens the full card in a dialog.
+For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, how the water feels and the change since yesterday. In narrow rows, the change since yesterday is left out first. A tap opens the full card in a dialog.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-light.png" alt="Three badges, each with a temperature, a name and how the water feels" width="430"></picture>
 

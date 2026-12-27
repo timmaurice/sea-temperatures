@@ -219,13 +219,11 @@ def _patched_registry(
     """
     holder = taken_by or _registry_entry(taken or "", entity_id="sensor.stale")
     registry = MagicMock()
-    registry.async_get_entity_id.side_effect = (
-        lambda domain, platform, unique_id: holder.entity_id
-        if taken is not None and unique_id == taken
-        else None
+    registry.async_get_entity_id.side_effect = lambda domain, platform, unique_id: (
+        holder.entity_id if taken is not None and unique_id == taken else None
     )
-    registry.async_get.side_effect = (
-        lambda entity_id: holder if entity_id == holder.entity_id else None
+    registry.async_get.side_effect = lambda entity_id: (
+        holder if entity_id == holder.entity_id else None
     )
     return registry, patch.multiple(
         "custom_components.seatemperatures.er",
@@ -400,13 +398,19 @@ async def test_a_version_1_entry_with_a_path_is_migrated() -> None:
     assert calls[1].kwargs == {"version": 4}
 
 
-async def test_a_version_1_entry_without_a_path_cannot_be_migrated() -> None:
-    """The list that translated a place_id is no longer published."""
+async def test_a_version_1_entry_without_a_path_keeps_its_ids() -> None:
+    """The place is found by its name later; the entity ids come from the place_id."""
     hass = MagicMock()
-    entry = _entry(version=1, data={CONF_PLACE_ID: "5484", CONF_PLACE: "Acharavi"})
+    data = {CONF_PLACE_ID: "5484", CONF_PLACE: "Acharavi"}
+    entry = _entry(version=1, unique_id="5484", data=data)
+    registry, patched = _patched_registry([_registry_entry(f"{DOMAIN}_5484_today")])
 
-    assert await async_migrate_entry(hass, entry) is False
-    hass.config_entries.async_update_entry.assert_not_called()
+    with patched:
+        assert await async_migrate_entry(hass, entry) is True
+
+    calls = hass.config_entries.async_update_entry.call_args_list
+    assert calls[0].kwargs == {"unique_id": "5484", "version": 2}
+    registry.async_update_entity.assert_not_called()
 
 
 # --- diagnostics ---------------------------------------------------------

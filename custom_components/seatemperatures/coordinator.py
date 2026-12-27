@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from datetime import date, timedelta
 from typing import Any
@@ -13,8 +14,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import SITE_ERROR_RETRY_AFTER, SeaTemperatureAPI, SeaTemperatureError
+from .api import (
+    SITE_ERROR_RETRY_AFTER,
+    Place,
+    SeaTemperatureAPI,
+    SeaTemperatureError,
+    distance_km,
+    is_far_sea,
+)
 from .const import (
+    CONF_AREA,
     CONF_COUNTRY,
     CONF_LAKE,
     CONF_PATH,
@@ -29,6 +38,9 @@ from .const import (
 # it lived in __init__.py, and a logger filter a user set up for
 # custom_components.seatemperatures would not apply to a child logger's records.
 _LOGGER = logging.getLogger(__package__)
+
+# Search results of the same name within this distance are the same place.
+SAME_PLACE_KM = 100
 
 # The coordinator is the only per-entry state, so it lives on the entry itself.
 type SeaTemperatureConfigEntry = ConfigEntry[SeaTemperatureCoordinator]
@@ -88,29 +100,75 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if CONF_LATITUDE in data and CONF_LONGITUDE in data:
             return data
 
-        water = None
-        if coordinates := await self._api.get_legacy_coordinates(
-            data.get(CONF_PATH, "")
-        ):
+        advice = (
+            f"No water temperature was found for {self._place_name}. "
+            "Remove the entry and add the place again"
+        )
+        unreachable: SeaTemperatureError | None = None
+        coordinates = None
+        try:
+            coordinates = await self._api.get_legacy_coordinates(
+                data.get(CONF_PATH, "")
+            )
+        except SeaTemperatureError as err:
+            # It may be gone for good, so the name has to do.
+            unreachable = err
+
+        if coordinates:
             water = await self._api.find_water(*coordinates)
-        elif places := await self._api.search_places(
-            # The former site's successor has no lakes, so those go by name.
-            ", ".join(filter(None, (data.get(CONF_PLACE), data.get(CONF_COUNTRY))))
-        ):
-            place = places[0]
-            water = await self._api.find_water(
-                place.latitude, place.longitude, place.is_lake
-            )
+        else:
+            water = None
+            if place := await self._async_search_place():
+                water = await self._api.find_water(
+                    place.latitude,
+                    place.longitude,
+                    place.is_lake,
+                    # The successor of the former site knows its coasts, not its
+                    # lakes. What it does not know must not become a coast.
+                    coast=unreachable is not None,
+                )
+                if water and is_far_sea(place.latitude, place.longitude, water):
+                    water = None
+            if water is None and unreachable is not None:
+                raise SeaTemperatureError(
+                    f"{unreachable}. {advice} if this does not go away.",
+                    unreachable.retry_after,
+                )
         if water is None:
-            raise ConfigEntryError(
-                f"No water temperature is available for {self._place_name} any more. "
-                "Remove the entry and add the place again."
-            )
+            raise ConfigEntryError(f"{advice}.")
 
         self.hass.config_entries.async_update_entry(
             self.config_entry, data={**data, **water}
         )
         return self.config_entry.data
+
+    async def _async_search_place(self) -> Place | None:
+        """Find the place of an older entry by its name and area."""
+        data = self.config_entry.data
+        name, area, country = (
+            # The former site wrote "Island of Sylt" and "State of Rio de Janeiro".
+            re.sub(r"^(Island|State) of ", "", data.get(key) or "")
+            for key in (CONF_PLACE, CONF_AREA, CONF_COUNTRY)
+        )
+        if not name:
+            return None
+        # The area often ends in the country already.
+        region = area if country and country in area else f"{area}, {country}"
+        if area and (places := await self._api.search_places(f"{name}, {region}")):
+            return places[0]
+
+        places = await self._api.search_places(", ".join(filter(None, (name, country))))
+        # The search did not know the area, so it cannot tell namesakes apart.
+        if area and any(
+            place.name == places[0].name
+            and distance_km(
+                places[0].latitude, places[0].longitude, place.latitude, place.longitude
+            )
+            > SAME_PLACE_KM
+            for place in places
+        ):
+            return None
+        return places[0] if places else None
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch one refresh, turning an API failure into a single logged one.

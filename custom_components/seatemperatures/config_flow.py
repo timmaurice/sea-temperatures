@@ -19,7 +19,14 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
-from .api import Place, SeaTemperatureAPI, SeaTemperatureError
+from .api import (
+    FrozenLakeError,
+    Place,
+    SeaTemperatureAPI,
+    SeaTemperatureError,
+    distance_km,
+    is_far_sea,
+)
 from .const import (
     CONF_AREA,
     CONF_COUNTRY,
@@ -53,6 +60,8 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Initialize the config flow."""
         self._query = ""
         self._places: list[Place] = []
+        self._place: Place
+        self._water: dict[str, Any] | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -93,35 +102,29 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if user_input[CONF_QUERY].strip() != self._query:
                 return await self.async_step_user(user_input)
 
-            place = self._places[int(user_input[CONF_RESULT])]
+            self._place = self._places[int(user_input[CONF_RESULT])]
             try:
-                water = await SeaTemperatureAPI(self.hass).find_water(
-                    place.latitude, place.longitude, place.is_lake
+                self._water = await SeaTemperatureAPI(self.hass).find_water(
+                    self._place.latitude, self._place.longitude, self._place.is_lake
                 )
+            except FrozenLakeError:
+                errors[CONF_RESULT] = "frozen"
             except SeaTemperatureError:
                 errors["base"] = "cannot_connect"
             else:
-                if water is not None:
-                    # With the name in it, two beaches in one cell can both be added.
-                    await self.async_set_unique_id(
-                        f"{water[CONF_LATITUDE]}_{water[CONF_LONGITUDE]}"
-                        f"_{slugify(place.name)}"
-                    )
-                    self._abort_if_unique_id_configured()
+                if self._water is None:
+                    errors[CONF_RESULT] = "no_sea"
+                elif is_far_sea(
+                    self._place.latitude, self._place.longitude, self._water
+                ):
+                    return await self.async_step_far()
+                else:
+                    return await self._async_create()
 
-                    return self.async_create_entry(
-                        title=f"{place.display_name} Sea Temperature",
-                        data={
-                            CONF_COUNTRY: place.country,
-                            CONF_AREA: place.area,
-                            CONF_PLACE: place.name,
-                            CONF_DISPLAY_NAME: place.display_name,
-                            **water,
-                        },
-                    )
-                errors[CONF_RESULT] = "no_sea"
-
-        names = [place.display_name for place in self._places]
+        names = [
+            f"💧 {place.display_name}" if place.is_lake else place.display_name
+            for place in self._places
+        ]
         options = [
             SelectOptionDict(
                 value=str(index),
@@ -145,6 +148,48 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+        )
+
+    async def async_step_far(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Ask before a place, perhaps at a lake, gets the sea from far away."""
+        if user_input is not None:
+            return await self._async_create()
+
+        distance = distance_km(
+            self._place.latitude,
+            self._place.longitude,
+            self._water[CONF_LATITUDE],
+            self._water[CONF_LONGITUDE],
+        )
+        return self.async_show_form(
+            step_id="far",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "place": self._place.display_name,
+                "distance": str(round(distance)),
+            },
+        )
+
+    async def _async_create(self) -> FlowResult:
+        """Create the entry for the picked place."""
+        place, water = self._place, self._water
+        # With the name in it, two beaches in one cell can both be added.
+        await self.async_set_unique_id(
+            f"{water[CONF_LATITUDE]}_{water[CONF_LONGITUDE]}_{slugify(place.name)}"
+        )
+        self._abort_if_unique_id_configured()
+
+        return self.async_create_entry(
+            title=f"{place.display_name} Sea Temperature",
+            data={
+                CONF_COUNTRY: place.country,
+                CONF_AREA: place.area,
+                CONF_PLACE: place.name,
+                CONF_DISPLAY_NAME: place.display_name,
+                **water,
+            },
         )
 
 

@@ -10,11 +10,15 @@
       },
       "pick": {
         "title": "Ort auswählen",
-        "description": "Verwendet wird die nächstgelegene Meerestemperatur im Umkreis von etwa 100 km. Bei großen Seen und Seen in den Alpen sind die Werte berechnet, nicht gemessen. Nicht der richtige Ort? Ändern Sie den Suchtext und senden Sie erneut ab. Suchergebnisse © OpenStreetMap-Mitwirkende.",
+        "description": "Seen sind mit 💧 markiert. Verwendet wird die nächstgelegene Meerestemperatur im Umkreis von etwa 100 km. Bei großen Seen und Seen in den Alpen sind die Werte berechnet, nicht gemessen. Nicht der richtige Ort? Ändern Sie den Suchtext und senden Sie erneut ab. Suchergebnisse © OpenStreetMap-Mitwirkende.",
         "data": {
           "result": "Ort",
           "query": "Suche"
         }
+      },
+      "far": {
+        "title": "Ist das das richtige Gewässer?",
+        "description": "Die nächstgelegene Meerestemperatur ist etwa {distance} km von {place} entfernt. Liegt der Ort an einem See oder Fluss, ist das nicht dessen Temperatur. Senden Sie ab, um ihn trotzdem hinzuzufügen."
       }
     },
     "error": {
@@ -22,6 +26,7 @@
       "not_found": "Kein Ort gefunden. Prüfen Sie die Schreibweise oder versuchen Sie es mit einem Ort in der Nähe.",
       "cannot_connect": "Verbindung zu NOAA fehlgeschlagen. Bitte versuchen Sie es später erneut.",
       "no_sea": "Für diesen Ort gibt es keine Wassertemperatur. Kleine Seen außerhalb der Alpen sind nicht abgedeckt.",
+      "frozen": "Dieser See ist zurzeit wegen Eis oder Schnee nicht erkennbar. Versuchen Sie es erneut, wenn es wärmer ist.",
       "unknown": "Unerwarteter Fehler."
     },
     "abort": {

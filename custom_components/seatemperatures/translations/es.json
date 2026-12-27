@@ -10,11 +10,15 @@
       },
       "pick": {
         "title": "Elegir un lugar",
-        "description": "Se usa la temperatura del mar más cercana en un radio de unos 100 km. En los lagos grandes y los de los Alpes, los valores son calculados, no medidos. ¿No es el lugar correcto? Cambie el texto de búsqueda y envíelo de nuevo. Resultados © colaboradores de OpenStreetMap.",
+        "description": "Los lagos están marcados con 💧. Se usa la temperatura del mar más cercana en un radio de unos 100 km. En los lagos grandes y los de los Alpes, los valores son calculados, no medidos. ¿No es el lugar correcto? Cambie el texto de búsqueda y envíelo de nuevo. Resultados © colaboradores de OpenStreetMap.",
         "data": {
           "result": "Lugar",
           "query": "Búsqueda"
         }
+      },
+      "far": {
+        "title": "¿Es el agua correcta?",
+        "description": "La temperatura del mar más cercana está a unos {distance} km de {place}. Si el lugar está junto a un lago o río, no es su temperatura. Envíe para añadirlo de todos modos."
       }
     },
     "error": {
@@ -22,6 +26,7 @@
       "not_found": "No se ha encontrado ningún lugar. Compruebe la ortografía o pruebe con una localidad cercana.",
       "cannot_connect": "No se pudo conectar a NOAA. Por favor, inténtelo de nuevo más tarde.",
       "no_sea": "No hay temperatura del agua para este lugar. Los lagos pequeños fuera de los Alpes no están cubiertos.",
+      "frozen": "El hielo o la nieve ocultan este lago en este momento. Inténtelo de nuevo cuando haga más calor.",
       "unknown": "Error inesperado."
     },
     "abort": {

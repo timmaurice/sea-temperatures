@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from statistics import fmean
@@ -41,17 +42,21 @@ _COORDINATES_RE = re.compile(
     r'"latitude":\s*(-?\d+(?:\.\d+)?),\s*"longitude":\s*(-?\d+(?:\.\d+)?)'
 )
 
+_LAKE_TYPES = frozenset({"lake", "reservoir", "water"})
+
 # How far from the chosen point a sea reading may be, in degrees. The grid has no
 # value for cells on land, and harbours and fjords are often in one.
 SEARCH_RADIUS = 1.0
-# A lake must not get the temperature of a coast nearby: only the cell it is in counts.
-LAKE_SEARCH_RADIUS = 0.125
+# Beyond this distance the sea is no longer obviously the water of a place, in km.
+FAR_SEA_KM = 30
+# Seconds between two place searches: Nominatim allows one a second.
+SEARCH_PAUSE = 1.1
 # The outermost cell centres; the server rejects a request beyond them.
 MAX_LATITUDE = 89.875
 MAX_LONGITUDE = 179.875
 
 # South, north, west and east of the lakes Alplakes knows.
-ALPLAKES_AREA = (44.5, 49.0, 5.0, 16.5)
+ALPLAKES_AREA = (44.5, 53.0, 5.0, 16.5)
 # Seconds between two requests for the history.
 ALPLAKES_PAUSE = 3
 # Lakes whose model has another name; of a divided lake, its main basin.
@@ -69,6 +74,8 @@ ALPLAKES_MODELS = {
 MAX_LAKE_SWING = 1.5
 # Melting snow stays just as calm, at 0 °C: colder water cannot be told from it.
 MIN_LAKE_MEAN = 1.0
+# Calm and colder than this is a lake the model gets wrong, such as Titicaca.
+MIN_FROZEN_MEAN = -3.0
 # The points tried around a place, in degrees. Fine enough for a narrow lake.
 OPEN_METEO_STEPS = (-0.1, -0.05, 0, 0.05, 0.1)
 
@@ -102,10 +109,20 @@ class SeaTemperatureError(Exception):
     so the sensor is back soon after the user's network is.
     """
 
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
-        """Keep the wait the setup retry should honour."""
+    def __init__(
+        self,
+        message: str,
+        retry_after: float | None = None,
+        status: int | None = None,
+    ) -> None:
+        """Keep the wait the setup retry should honour and the HTTP status."""
         super().__init__(message)
         self.retry_after = retry_after
+        self.status = status
+
+
+class FrozenLakeError(SeaTemperatureError):
+    """Raised when there may be a lake, but ice or snow hides it from the model."""
 
 
 def _retry_after(err: Exception) -> float | None:
@@ -162,6 +179,27 @@ def _average(values: list[float]) -> dict[str, float]:
     return {"min": min(values), "max": max(values), "avg": fmean(values)}
 
 
+def distance_km(
+    latitude: float, longitude: float, to_latitude: float, to_longitude: float
+) -> float:
+    """Return the distance of two points not far from each other."""
+    return 111 * math.hypot(
+        to_latitude - latitude,
+        (to_longitude - longitude) * math.cos(math.radians(latitude)),
+    )
+
+
+def is_far_sea(latitude: float, longitude: float, water: Mapping[str, Any]) -> bool:
+    """Tell whether a place would get the sea from further away than one expects."""
+    return (
+        CONF_SOURCE not in water
+        and distance_km(
+            latitude, longitude, water[CONF_LATITUDE], water[CONF_LONGITUDE]
+        )
+        > FAR_SEA_KM
+    )
+
+
 class SeaTemperatureAPI:
     """API to fetch sea temperature data."""
 
@@ -170,7 +208,8 @@ class SeaTemperatureAPI:
         self.hass = hass
         self._headers = {"User-Agent": DEFAULT_USER_AGENT}
         self._averages: tuple[date, dict[str, float]] | None = None
-        self._lake_history: dict[date, float] = {}
+        # None where Alplakes has no value for a day.
+        self._lake_history: dict[date, float | None] = {}
 
     async def _get(self, url: str) -> str:
         """Fetch a URL. Raises SeaTemperatureError so the caller owns the log line."""
@@ -183,7 +222,9 @@ class SeaTemperatureAPI:
                 return await response.text()
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SeaTemperatureError(
-                f"Error fetching {url}: {err or type(err).__name__}", _retry_after(err)
+                f"Error fetching {url}: {err or type(err).__name__}",
+                _retry_after(err),
+                getattr(err, "status", None),
             ) from err
 
     async def _query(
@@ -195,8 +236,8 @@ class SeaTemperatureAPI:
         )
         try:
             return [
-                Reading(date.fromisoformat(time[:10]), lat, lon, float(sst))
-                for time, _depth, lat, lon, sst in json.loads(text)["table"]["rows"]
+                Reading(date.fromisoformat(day[:10]), lat, lon, float(sst))
+                for day, _depth, lat, lon, sst in json.loads(text)["table"]["rows"]
                 if sst is not None
             ]
         except (KeyError, TypeError, ValueError) as err:
@@ -215,7 +256,14 @@ class SeaTemperatureAPI:
             "layer": "address,natural",
             "accept-language": self.hass.config.language,
         }
-        text = await self._get(f"{SEARCH_URL}?{urlencode(params)}")
+        # Several entries may search at once after an upgrade.
+        shared = self.hass.data.setdefault(DOMAIN, {})
+        async with shared.setdefault("search_queue", asyncio.Lock()):
+            await asyncio.sleep(shared.get("search_next", 0) - time.monotonic())
+            try:
+                text = await self._get(f"{SEARCH_URL}?{urlencode(params)}")
+            finally:
+                shared["search_next"] = time.monotonic() + SEARCH_PAUSE
         places: list[Place] = []
         try:
             for item in json.loads(text):
@@ -226,11 +274,15 @@ class SeaTemperatureAPI:
                     address.get("country") or "",
                     float(item["lat"]),
                     float(item["lon"]),
-                    item.get("type") in ("lake", "reservoir", "water"),
+                    # Some have several types, such as "lake, sinkhole".
+                    not _LAKE_TYPES.isdisjoint(
+                        re.split(r"[^a-z]+", item.get("type", ""))
+                    ),
                 )
                 # A town is often listed twice, as a place and as a municipality.
                 if place.name and not any(
                     place[:3] == other[:3]
+                    and place.is_lake == other.is_lake
                     and abs(place.latitude - other.latitude) < 0.25
                     and abs(place.longitude - other.longitude) < 0.25
                     for other in places
@@ -256,54 +308,72 @@ class SeaTemperatureAPI:
         return (float(match[1]), float(match[2])) if match else None
 
     async def find_water(
-        self, latitude: float, longitude: float, is_lake: bool = False
+        self,
+        latitude: float,
+        longitude: float,
+        is_lake: bool = False,
+        coast: bool = True,
     ) -> dict[str, Any] | None:
-        """Return the entry data that says where to read the water at a place."""
+        """Return the entry data that says where to read the water at a place.
+
+        ``is_lake`` is for a point in a lake itself. ``coast=False`` is for a town
+        that is known not to be at the sea.
+        """
         failed: SeaTemperatureError | None = None
 
         south, north, west, east = ALPLAKES_AREA
         if south <= latitude <= north and west <= longitude <= east:
             try:
-                if lake := await self._find_alpine_lake(latitude, longitude):
+                if lake := await self._find_alpine_lake(latitude, longitude, is_lake):
                     return lake
             except SeaTemperatureError as err:
                 # The place may be on a coast, which does not need Alplakes.
                 failed = err
 
+        # A lake must not get a coast nearby: only the cell it is in counts.
         cell = await self.find_sea_cell(
-            latitude, longitude, LAKE_SEARCH_RADIUS if is_lake else SEARCH_RADIUS
+            latitude, longitude, SEARCH_RADIUS if coast and not is_lake else 0
         )
-        if cell is not None:
-            return {CONF_LATITUDE: cell[0], CONF_LONGITUDE: cell[1]}
-        if failed is not None:
+        water = cell and {CONF_LATITUDE: cell[0], CONF_LONGITUDE: cell[1]}
+        # Without the list, a sea far away may stand in for a lake right here.
+        if failed is not None and (not water or is_far_sea(latitude, longitude, water)):
             raise failed
+        if water:
+            return water
         return await self._find_model_lake(latitude, longitude)
 
     async def _find_alpine_lake(
-        self, latitude: float, longitude: float
+        self, latitude: float, longitude: float, is_lake: bool
     ) -> dict[str, Any] | None:
         """Return the Alplakes lake a place is at.
 
         The list has only the centre and the area of a lake. Lakes in the Alps are
         long, so a shore can be four radii of a round lake of that area away.
+
+        It also has lakes that are not simulated. If a place is at one of those,
+        there is no value: the next lake may be a much warmer one. For a town they
+        count only from close by, or a pond would hide the large lake beside it.
         """
         nearest: tuple[float, dict[str, Any]] | None = None
         try:
             for lake in json.loads(await self._get(ALPLAKES_LIST_URL)):
-                if "1D" not in lake["filters"]:
-                    continue
-                kilometres = 111 * math.hypot(
-                    lake["latitude"] - latitude,
-                    (lake["longitude"] - longitude) * math.cos(math.radians(latitude)),
-                )
                 reach = 4 * math.sqrt(lake["area"] / math.pi) + 2
-                share = kilometres / reach
+                if not is_lake and "1D" not in lake["filters"]:
+                    if lake["area"] < 1:
+                        continue
+                    reach /= 2
+                share = (
+                    distance_km(
+                        latitude, longitude, lake["latitude"], lake["longitude"]
+                    )
+                    / reach
+                )
                 if share <= 1 and (nearest is None or share < nearest[0]):
                     nearest = (share, lake)
         except (KeyError, TypeError, ValueError) as err:
             raise SeaTemperatureError(f"Unexpected Alplakes list: {err}") from err
 
-        if nearest is None:
+        if nearest is None or "1D" not in nearest[1]["filters"]:
             return None
         lake = nearest[1]
         return {
@@ -322,19 +392,28 @@ class SeaTemperatureAPI:
             for north in OPEN_METEO_STEPS
             for east in OPEN_METEO_STEPS
         ]
+        frozen = False
         points.sort(key=lambda p: math.hypot(p[0] - latitude, p[1] - longitude))
         for point, days in zip(points, await self._get_model_days(points), strict=True):
             if (
-                days
-                and fmean(max(hours) - min(hours) for hours in days.values())
-                <= MAX_LAKE_SWING
-                and fmean(fmean(hours) for hours in days.values()) >= MIN_LAKE_MEAN
+                not days
+                or fmean(max(hours) - min(hours) for hours in days.values())
+                > MAX_LAKE_SWING
             ):
+                continue
+            mean = fmean(fmean(hours) for hours in days.values())
+            if MIN_FROZEN_MEAN <= mean < MIN_LAKE_MEAN:
+                frozen = True
+            elif mean >= MIN_LAKE_MEAN:
                 return {
                     CONF_SOURCE: SOURCE_OPEN_METEO,
                     CONF_LATITUDE: point[0],
                     CONF_LONGITUDE: point[1],
                 }
+        if frozen:
+            raise FrozenLakeError(
+                "Ice or snow hides the lake at the moment", SITE_ERROR_RETRY_AFTER
+            )
         return None
 
     async def _get_model_days(
@@ -358,11 +437,11 @@ class SeaTemperatureAPI:
             for answer in answers if isinstance(answers, list) else [answers]:
                 days: dict[date, list[float]] = {}
                 hourly = answer["hourly"]
-                for time, value in zip(
+                for hour, value in zip(
                     hourly["time"], hourly["surface_temperature"], strict=True
                 ):
-                    if value is not None and time <= now:
-                        days.setdefault(date.fromisoformat(time[:10]), []).append(value)
+                    if value is not None and hour <= now:
+                        days.setdefault(date.fromisoformat(hour[:10]), []).append(value)
                 result.append(days)
         except (KeyError, TypeError, ValueError) as err:
             raise SeaTemperatureError(
@@ -373,9 +452,15 @@ class SeaTemperatureAPI:
     async def find_sea_cell(
         self, latitude: float, longitude: float, radius: float = SEARCH_RADIUS
     ) -> tuple[float, float] | None:
-        """Return the centre of the nearest grid cell that has a sea temperature."""
+        """Return the centre of the nearest grid cell that has a sea temperature.
+
+        A radius of 0 asks for the cell at the point only; a range of any size
+        would include its neighbours.
+        """
 
         def around(value: float, limit: float) -> str:
+            if not radius:
+                return f"({max(-limit, min(limit, value))})"
             low = max(-limit, min(limit, value - radius))
             high = max(-limit, min(limit, value + radius))
             return f"({low}):({high})"
@@ -463,8 +548,8 @@ class SeaTemperatureAPI:
         try:
             answer = json.loads(text)
             return {
-                date.fromisoformat(time[:10]): float(value)
-                for time, value in zip(
+                date.fromisoformat(day[:10]): float(value)
+                for day, value in zip(
                     answer["time"], answer["variables"]["T"]["data"], strict=True
                 )
                 if value is not None
@@ -489,19 +574,29 @@ class SeaTemperatureAPI:
                 continue
             start = datetime.combine(past, datetime.min.time())
             async with queue:
-                self._lake_history |= await self._get_alplakes_days(
-                    lake, start, start + timedelta(days=29, hours=23)
-                )
+                try:
+                    days = await self._get_alplakes_days(
+                        lake, start, start + timedelta(days=29, hours=23)
+                    )
+                except SeaTemperatureError as err:
+                    # The simulation of some lakes starts later than others.
+                    if err.status not in (400, 404):
+                        raise
+                    days = {}
+                for ahead in range(30):
+                    self._lake_history[past + timedelta(days=ahead)] = days.get(
+                        past + timedelta(days=ahead)
+                    )
                 await asyncio.sleep(ALPLAKES_PAUSE)
 
     def alplakes_average(self, day: date) -> dict[str, float]:
         """Return the 10-year average of a day, or nothing while years are missing."""
-        values = [
-            self._lake_history[past]
-            for years in range(1, AVERAGE_YEARS + 1)
-            if (past := _years_before(day, years)) in self._lake_history
-        ]
-        return _average(values) if len(values) == AVERAGE_YEARS else {}
+        pasts = [_years_before(day, years) for years in range(1, AVERAGE_YEARS + 1)]
+        if any(past not in self._lake_history for past in pasts):
+            return {}
+        return _average(
+            [value for past in pasts if (value := self._lake_history[past]) is not None]
+        )
 
     async def _get_noaa_average(
         self, day: date, latitude: float, longitude: float

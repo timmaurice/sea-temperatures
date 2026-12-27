@@ -10,11 +10,15 @@
       },
       "pick": {
         "title": "Choisir un lieu",
-        "description": "La température de la mer la plus proche dans un rayon d'environ 100 km est utilisée. Pour les grands lacs et ceux des Alpes, les valeurs sont calculées, non mesurées. Ce n'est pas le bon lieu ? Modifiez le texte de recherche et validez à nouveau. Résultats © les contributeurs d'OpenStreetMap.",
+        "description": "Les lacs sont marqués par 💧. La température de la mer la plus proche dans un rayon d'environ 100 km est utilisée. Pour les grands lacs et ceux des Alpes, les valeurs sont calculées, non mesurées. Ce n'est pas le bon lieu ? Modifiez le texte de recherche et validez à nouveau. Résultats © les contributeurs d'OpenStreetMap.",
         "data": {
           "result": "Lieu",
           "query": "Recherche"
         }
+      },
+      "far": {
+        "title": "Est-ce la bonne eau ?",
+        "description": "La température de la mer la plus proche se trouve à environ {distance} km de {place}. Si le lieu est au bord d'un lac ou d'une rivière, ce n'est pas sa température. Validez pour l'ajouter quand même."
       }
     },
     "error": {
@@ -22,6 +26,7 @@
       "not_found": "Aucun lieu trouvé. Vérifiez l'orthographe ou essayez une ville voisine.",
       "cannot_connect": "Échec de la connexion à NOAA. Veuillez réessayer plus tard.",
       "no_sea": "Aucune température de l'eau n'est disponible pour ce lieu. Les petits lacs hors des Alpes ne sont pas couverts.",
+      "frozen": "La glace ou la neige masque ce lac en ce moment. Réessayez quand il fera plus chaud.",
       "unknown": "Erreur inattendue."
     },
     "abort": {
