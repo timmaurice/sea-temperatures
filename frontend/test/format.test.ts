@@ -59,6 +59,11 @@ describe('isNumeric', () => {
     expect(isNumeric('21.5')).toBe(true);
     expect(isNumeric('warm')).toBe(false);
     expect(isNumeric('')).toBe(false);
+    expect(isNumeric('21,5')).toBe(false);
+    expect(isNumeric('21.5 °C')).toBe(false);
+    expect(isNumeric('0')).toBe(true);
+    expect(isNumeric('-1.8')).toBe(true);
+    expect(isNumeric(null)).toBe(false);
     expect(isNumeric(undefined)).toBe(false);
   });
 });

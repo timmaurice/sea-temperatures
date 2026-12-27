@@ -54,6 +54,7 @@
   },
   "launcher": {
     "no_data": "Keine Daten",
+    "not_found": "Ort nicht gefunden",
     "select": "Ort auswählen",
     "empty": "Noch keine Orte eingerichtet.",
     "close": "Schließen",

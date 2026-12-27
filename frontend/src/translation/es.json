@@ -54,6 +54,7 @@
   },
   "launcher": {
     "no_data": "Sin datos",
+    "not_found": "Lugar no encontrado",
     "select": "Seleccione un lugar",
     "empty": "Aún no hay lugares configurados.",
     "close": "Cerrar",

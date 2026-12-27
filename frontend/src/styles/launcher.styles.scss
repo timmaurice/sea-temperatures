@@ -18,7 +18,8 @@ button {
 }
 
 .name,
-.fact {
+.fact,
+.hint-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

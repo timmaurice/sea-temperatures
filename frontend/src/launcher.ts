@@ -55,6 +55,8 @@ abstract class SeaTemperaturesLauncher extends LitElement {
   @state() private _card?: LovelaceCard;
   /** The place in it, for screen readers. */
   private _cardName = '';
+  /** The press began on the card, so its release elsewhere is a drag and not a tap beside it. */
+  private _pressedCard = false;
 
   static styles = unsafeCSS(styles);
 
@@ -94,19 +96,23 @@ abstract class SeaTemperaturesLauncher extends LitElement {
     return computePlaces(this.hass!, { places });
   }
 
-  protected _hint(place: SeaTemperatureData): string {
-    return localize(this.hass, `card.entity_problem.${place.problem}`, { entity: place.entity_id });
+  /** Why a place cannot be shown: short enough for a row or badge, in full in the tooltip. */
+  protected _renderHint(place: SeaTemperatureData): TemplateResult {
+    const full = localize(this.hass, `card.entity_problem.${place.problem}`, { entity: place.entity_id });
+    const short = localize(this.hass, place.problem === 'not_found' ? 'launcher.not_found' : 'launcher.no_data');
+    return html`<span class="hint-text" title=${full} aria-label=${full} role="note">${short}</span>`;
   }
 
-  /** The change since yesterday and how the water feels, or that there is no reading. */
+  /** How the water feels and the change since yesterday, or that there is no reading. */
   private _facts(place: SeaTemperatureData): string[] {
     const level = bathingLevel(place);
     if (!level) return [localize(this.hass, 'launcher.no_data')];
     const delta = trendDelta(place.temperature, place.yesterday);
     const arrow = delta ? (delta > 0 ? '↑' : '↓') : '→';
+    // The rating comes first: what does not fit into a narrow row is left out.
     return [
-      ...(delta === undefined ? [] : [`${arrow} ${this._degrees(Math.abs(delta), 1)}${place.unit}`]),
       localize(this.hass, `card.bathing.${level.key}`),
+      ...(delta === undefined ? [] : [`${arrow} ${this._degrees(Math.abs(delta), 1)}${place.unit}`]),
     ];
   }
 
@@ -147,6 +153,7 @@ abstract class SeaTemperaturesLauncher extends LitElement {
 
   private _open(place: PlaceConfig, name: string): void {
     this._cardName = name;
+    this._pressedCard = false;
     const card = document.createElement(CARD_ELEMENT_NAME) as LovelaceCard;
     card.setConfig({ ...this._config!.card, type: `custom:${CARD_ELEMENT_NAME}`, places: [place] });
     this._card = card;
@@ -164,11 +171,13 @@ abstract class SeaTemperaturesLauncher extends LitElement {
       aria-label=${this._cardName}
       @close=${this._close}
       @hass-more-info=${this._close}
-      @click=${(ev: Event) => !ev.composedPath().includes(this._card!) && this._close()}
+      @pointerdown=${(ev: Event) => (this._pressedCard = ev.composedPath().includes(this._card!))}
+      @click=${(ev: Event) => !this._pressedCard && !ev.composedPath().includes(this._card!) && this._close()}
     >
       <div class="bar">
         <button
           class="close"
+          @click=${this._close}
           title=${localize(this.hass, 'launcher.close')}
           aria-label=${localize(this.hass, 'launcher.close')}
         >
@@ -222,7 +231,7 @@ export class SeaTemperaturesTileCard extends SeaTemperaturesLauncher implements 
     return html`<ha-card>
       ${this._read(places).map((place, index) =>
         place.problem
-          ? html`<div class="row hint">${this._hint(place)}</div>`
+          ? html`<div class="row hint">${this._renderHint(place)}</div>`
           : this._renderPlace(places[index], place, { kind: 'row', digits: 1 }),
       )}
       ${places.length ? nothing : html`<div class="row hint">${localize(this.hass, 'launcher.empty')}</div>`}
@@ -251,7 +260,7 @@ export class SeaTemperaturesBadge extends SeaTemperaturesLauncher {
     const [config] = this._places();
     const place = config && this._read([config])[0];
     if (!place || place.problem) {
-      const hint = place ? this._hint(place) : localize(this.hass, 'launcher.select');
+      const hint = place ? this._renderHint(place) : localize(this.hass, 'launcher.select');
       return html`<div class="badge"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${hint}</div>`;
     }
     return this._renderPlace(config, place, {

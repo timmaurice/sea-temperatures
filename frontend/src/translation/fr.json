@@ -54,6 +54,7 @@
   },
   "launcher": {
     "no_data": "Aucune donnée",
+    "not_found": "Lieu introuvable",
     "select": "Sélectionnez un lieu",
     "empty": "Aucun lieu configuré.",
     "close": "Fermer",

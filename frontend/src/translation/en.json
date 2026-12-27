@@ -54,6 +54,7 @@
   },
   "launcher": {
     "no_data": "No data",
+    "not_found": "Place not found",
     "select": "Select a place",
     "empty": "No places set up yet.",
     "close": "Close",

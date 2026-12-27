@@ -1,4 +1,5 @@
 import { TemplateResult, html } from 'lit';
+import { isNumeric } from './format.js';
 import { localize } from './localize.js';
 import { HassEntity, HomeAssistant } from './types.js';
 
@@ -47,7 +48,7 @@ export function resolveEntity(
 
   if (NON_STATES.has(entity.state)) return { ok: false, reason: 'unavailable', target: id };
 
-  if (options.numeric && isNaN(parseFloat(entity.state))) {
+  if (options.numeric && !isNumeric(entity.state)) {
     return { ok: false, reason: 'not_numeric', target: id };
   }
 

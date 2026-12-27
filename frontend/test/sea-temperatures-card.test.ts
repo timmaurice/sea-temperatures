@@ -271,6 +271,7 @@ describe('SeaTemperaturesCard', () => {
       ['25', '°C', 'Warm', '78.1%'],
       ['40', '°C', 'Warm', '100.0%'],
       ['68', '°F', 'Cold', '62.5%'],
+      ['69.8', '°F', 'Refreshing', '65.6%'],
     ])('rates %s%s as %s', async (state, unit, level, left) => {
       const card = await setupCard({ show_bathing: true });
       const sensor = card.hass.states['sensor.sea_temp_sensor'];
@@ -291,6 +292,16 @@ describe('SeaTemperaturesCard', () => {
       expect(root.querySelector('.bathing-marker')?.getAttribute('style')).toBe(`left: ${left}`);
       const limits = [...root.querySelectorAll('.bathing-limit')].map((limit) => limit.textContent);
       expect(limits).toEqual(unit === '°F' ? ['77°', '70°', '59°'] : ['25°', '21°', '15°']);
+      card.remove();
+    });
+
+    it('shows the other places when one state only looks like a number', async () => {
+      const card = await setupCard({ show_bathing: true });
+      const sensor = card.hass.states['sensor.sea_temp_sensor'];
+      card.hass = { ...card.hass, states: { 'sensor.sea_temp_sensor': { ...sensor, state: '21,5' } } } as HomeAssistant;
+      await card.updateComplete;
+      expect(card.shadowRoot?.querySelector('.entity-warning')).not.toBeNull();
+      expect(card.shadowRoot?.textContent).not.toContain('NaN');
       card.remove();
     });
 

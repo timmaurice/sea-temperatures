@@ -168,7 +168,8 @@ export function computePlaces(
 
 export function toCelsius(place: SeaTemperatureData): number {
   const value = Number(place.temperature);
-  return place.unit === '°F' || place.unit === 'F' ? (value - 32) / 1.8 : value;
+  // Rounded: 69.8 °F would come out as 20.999999999999996 and miss the limit at 21.
+  return place.unit === '°F' || place.unit === 'F' ? Math.round((value - 32) / 0.018) / 100 : value;
 }
 
 /** How the water feels for a swim, or undefined without a reading. */

@@ -71,16 +71,16 @@ describe(TILE, () => {
     const el = await mount(TILE, { places: [SYLT] });
     expect(text(el, '.reading')).toBe('4.4°');
     expect(text(el, '.name')).toBe('Sylt');
-    expect(texts(el, '.fact')).toEqual(['↓ 0.3°C', 'Dangerously cold']);
+    expect(texts(el, '.fact')).toEqual(['Dangerously cold', '↓ 0.3°C']);
     expect($(el, '.row')!.getAttribute('style')).toBe('--water-color: #1a3fb8');
-    expect($(el, 'button')!.getAttribute('aria-label')).toBe('Sylt: 4.4°C, ↓ 0.3°C, Dangerously cold');
+    expect($(el, 'button')!.getAttribute('aria-label')).toBe('Sylt: 4.4°C, Dangerously cold, ↓ 0.3°C');
   });
 
   it('rates °F readings by the same limits and marks no change', async () => {
     const hass = makeHass({ [CORFU]: { state: '62.6', attributes: { unit_of_measurement: '°F' } } });
     const el = await mount(TILE, { places: [CORFU] }, hass);
     expect(text(el, '.reading')).toBe('62.6°');
-    expect(texts(el, '.fact')).toEqual(['→ 0.0°F', 'Cold']);
+    expect(texts(el, '.fact')).toEqual(['Cold', '→ 0.0°F']);
   });
 
   it('has a row per place: the picked order, or every place of this integration', async () => {
@@ -94,7 +94,9 @@ describe(TILE, () => {
     expect(texts(silent, '.fact')).toEqual(['No data']);
     expect($(silent, '.reading ha-icon')).not.toBeNull();
     expect($(silent, '.row')!.getAttribute('style')).toBeNull();
-    expect(text(await mount(TILE, { places: ['sensor.gone'] }), '.hint')).toBe('Entity sensor.gone was not found.');
+    const gone = await mount(TILE, { places: ['sensor.gone'] });
+    expect(text(gone, '.hint')).toBe('Place not found');
+    expect($(gone, '.hint-text')!.title).toBe('Entity sensor.gone was not found.');
     expect(text(await mount(TILE, {}, { ...makeHass(), entities: {} }), '.hint')).toBe('No places set up yet.');
   });
 
@@ -122,7 +124,7 @@ describe(BADGE, () => {
 
   it('asks for a place without one, and says when it is gone', async () => {
     expect(text(await mount(BADGE), '.badge')).toBe('Select a place');
-    expect(text(await mount(BADGE, { place: 'sensor.gone' }), '.badge')).toBe('Entity sensor.gone was not found.');
+    expect(text(await mount(BADGE, { place: 'sensor.gone' }), '.badge')).toBe('Place not found');
   });
 
   it('takes an own name, and can hide it from view only', async () => {
@@ -161,6 +163,28 @@ describe('the dialog', () => {
     const el = await mount(BADGE, { place: SYLT });
     await open(el);
     close(el);
+    await el.updateComplete;
+    expect($(el, 'dialog')).toBeNull();
+  });
+
+  it('stays open when a press on the card is released beside it, but not for the next tap', async () => {
+    const el = await mount(BADGE, { place: SYLT });
+    const card = (await open(el)) as unknown as HTMLElement;
+    const dialog = $(el, 'dialog')!;
+    const press = (target: HTMLElement) =>
+      target.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    press(card);
+    dialog.click();
+    await el.updateComplete;
+    expect($(el, 'dialog')).not.toBeNull();
+    // By keyboard, the X gets no press of its own.
+    $(el, '.close')!.click();
+    await el.updateComplete;
+    expect($(el, 'dialog')).toBeNull();
+
+    await open(el);
+    press($(el, 'dialog')!);
+    $(el, 'dialog')!.click();
     await el.updateComplete;
     expect($(el, 'dialog')).toBeNull();
   });

@@ -88,7 +88,7 @@ export function formatShortDateTime(date: Date, hass?: HomeAssistant): string {
   });
 }
 
-/** True when a state string carries a reading rather than a word. */
+/** True when a state string is a number as a whole: "21,5" and "21.5 °C" are not. */
 export function isNumeric(value: unknown): boolean {
-  return !isNaN(parseFloat(String(value)));
+  return value !== null && String(value ?? '').trim() !== '' && Number.isFinite(Number(value));
 }
