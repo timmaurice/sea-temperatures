@@ -79,6 +79,10 @@ async def _setup_over_an_old_registry_entry(
         patch("custom_components.seatemperatures.async_setup", return_value=True),
         patch("custom_components.seatemperatures.coordinator.SeaTemperatureAPI") as api,
     ):
+        api.return_value.get_legacy_coordinates = AsyncMock(
+            return_value=(54.9085, 8.3098)
+        )
+        api.return_value.find_sea_cell = AsyncMock(return_value=(54.875, 8.375))
         api.return_value.get_temperatures = AsyncMock(return_value=PAYLOAD)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

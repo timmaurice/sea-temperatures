@@ -13,7 +13,6 @@ from custom_components.seatemperatures import (
     async_unload_entry,
     build_unique_id,
 )
-from custom_components.seatemperatures.api import _MAP_LOCATIONS_CACHE
 from custom_components.seatemperatures.config_flow import (
     SeaTemperatureConfigFlow,
     SeaTemperatureOptionsFlow,
@@ -123,8 +122,7 @@ async def test_setup_entry_polls_at_the_configured_interval() -> None:
     hass = await _setup_with_the_real_coordinator(entry)
 
     assert entry.runtime_data.update_interval == timedelta(hours=6)
-    # Per-entry state lives on the entry; hass.data[DOMAIN] is only for the
-    # cache the entries share.
+    # Per-entry state lives on the entry.
     assert DOMAIN not in hass.data
 
 
@@ -142,18 +140,14 @@ async def test_setup_entry_stores_the_coordinator_on_the_entry() -> None:
 @pytest.mark.parametrize("unloaded", [True, False])
 async def test_unload_entry_reports_the_platform_unload(unloaded) -> None:
     """Core drops runtime_data after a successful unload, so the result of
-    the platform unload is all this has to pass on - and the shared
-    map-locations cache must survive one entry going away."""
+    the platform unload is all this has to pass on."""
     hass = MagicMock()
-    shared = {_MAP_LOCATIONS_CACHE: {}}
-    hass.data = {DOMAIN: shared}
     hass.config_entries.async_unload_platforms = AsyncMock(return_value=unloaded)
     entry = _entry(runtime_data=MagicMock())
 
     assert await async_unload_entry(hass, entry) is unloaded
 
     hass.config_entries.async_unload_platforms.assert_awaited_once()
-    assert hass.data == {DOMAIN: shared}
 
 
 async def test_the_config_flow_exposes_an_options_flow() -> None:
@@ -390,6 +384,29 @@ async def test_async_migrate_entry_rejects_a_future_version() -> None:
     hass = MagicMock()
 
     assert await async_migrate_entry(hass, _entry(version=5)) is False
+
+
+async def test_a_version_1_entry_with_a_path_is_migrated() -> None:
+    """The path is all the new source needs to find the place."""
+    hass = MagicMock()
+    entry = _entry(version=1)
+    _, patched = _patched_registry([])
+
+    with patched:
+        assert await async_migrate_entry(hass, entry) is True
+
+    calls = hass.config_entries.async_update_entry.call_args_list
+    assert calls[0].kwargs == {"unique_id": SYLT_PATH, "version": 2}
+    assert calls[1].kwargs == {"version": 4}
+
+
+async def test_a_version_1_entry_without_a_path_cannot_be_migrated() -> None:
+    """The list that translated a place_id is no longer published."""
+    hass = MagicMock()
+    entry = _entry(version=1, data={CONF_PLACE_ID: "5484", CONF_PLACE: "Acharavi"})
+
+    assert await async_migrate_entry(hass, entry) is False
+    hass.config_entries.async_update_entry.assert_not_called()
 
 
 # --- diagnostics ---------------------------------------------------------

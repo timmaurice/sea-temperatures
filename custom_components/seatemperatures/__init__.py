@@ -8,13 +8,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
-from .api import SeaTemperatureAPI
 from .const import (
-    CONF_AREA,
-    CONF_CONTINENT,
-    CONF_COUNTRY,
     CONF_PATH,
-    CONF_PLACE,
     CONF_PLACE_ID,
     DOMAIN,
 )
@@ -129,10 +124,7 @@ def entry_location_key(entry: ConfigEntry) -> str:
     the same one by construction rather than by two matching expressions.
     """
     return str(
-        entry.data.get(CONF_PLACE_ID)
-        or entry.data.get(CONF_PATH)
-        or entry.data.get(CONF_PLACE)
-        or entry.entry_id
+        entry.data.get(CONF_PLACE_ID) or entry.data.get(CONF_PATH) or entry.entry_id
     )
 
 
@@ -221,7 +213,7 @@ async def _async_migrate_unique_ids(hass: HomeAssistant, entry: ConfigEntry) -> 
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate legacy config entries from place IDs to path-based locations."""
+    """Migrate the unique ids of older config entries."""
     if entry.version > 4:
         _LOGGER.error(
             "Unsupported SeaTemperatures config entry version: %s", entry.version
@@ -235,36 +227,16 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry.version,
         )
 
-        data = dict(entry.data)
-        location_path = data.get(CONF_PATH)
-        if not location_path:
-            place_id = data.get(CONF_PLACE_ID)
-            if not place_id:
-                _LOGGER.error(
-                    "SeaTemperatures entry %s has no place_id to migrate. Remove and re-add the integration.",
-                    entry.entry_id,
-                )
-                return False
-
-            location = await SeaTemperatureAPI(hass).get_location_by_place_id(place_id)
-            if location is None:
-                _LOGGER.error(
-                    "SeaTemperatures place_id %s could not be mapped to a current location path. Remove and re-add the integration.",
-                    place_id,
-                )
-                return False
-
-            data[CONF_PATH] = location[CONF_PATH]
-            data[CONF_PLACE] = location.get("name", data.get(CONF_PLACE, "Unknown"))
-            data[CONF_COUNTRY] = location.get(CONF_COUNTRY, data.get(CONF_COUNTRY, ""))
-            data[CONF_AREA] = location.get(CONF_AREA, data.get(CONF_AREA, ""))
-            data.setdefault(CONF_CONTINENT, data.get(CONF_CONTINENT, ""))
+        # The list that translated a place_id into a path is no longer published.
+        if not entry.data.get(CONF_PATH):
+            _LOGGER.error(
+                "SeaTemperatures entry %s is too old to be migrated. Remove and re-add the integration.",
+                entry.entry_id,
+            )
+            return False
 
         hass.config_entries.async_update_entry(
-            entry,
-            data=data,
-            unique_id=data[CONF_PATH],
-            version=2,
+            entry, unique_id=entry.data[CONF_PATH], version=2
         )
 
     if entry.version < 4:
