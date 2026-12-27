@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Find a place",
-        "description": "Enter a beach, town or island, for example \"Corfu, Greece\". The search text is sent to OpenStreetMap.",
+        "description": "Enter a beach, town or island, for example \"Barcelona, Spain\". The search text is sent to OpenStreetMap.",
         "data": {
           "query": "Search"
         }
@@ -40,6 +40,16 @@
         "data": {
           "scan_interval_hours": "Update interval (hours)"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "waves": {
+        "name": "Wave height"
+      },
+      "current": {
+        "name": "Current"
       }
     }
   }

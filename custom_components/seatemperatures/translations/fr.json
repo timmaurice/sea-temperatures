@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Rechercher un lieu",
-        "description": "Saisissez une plage, une ville ou une île, par exemple « Corfou, Grèce ». Le texte de recherche est envoyé à OpenStreetMap.",
+        "description": "Saisissez une plage, une ville ou une île, par exemple « Barcelone, Espagne ». Le texte de recherche est envoyé à OpenStreetMap.",
         "data": {
           "query": "Recherche"
         }
@@ -40,6 +40,16 @@
         "data": {
           "scan_interval_hours": "Intervalle de mise à jour (heures)"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "waves": {
+        "name": "Hauteur des vagues"
+      },
+      "current": {
+        "name": "Courant"
       }
     }
   }

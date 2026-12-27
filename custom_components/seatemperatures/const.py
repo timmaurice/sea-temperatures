@@ -2,7 +2,6 @@
 
 DOMAIN = "seatemperatures"
 
-CONF_CONTINENT = "continent"
 CONF_COUNTRY = "country"
 CONF_AREA = "area"
 CONF_PLACE = "place"
@@ -47,6 +46,14 @@ ALPLAKES_POINT_URL = "https://alplakes-api.eawag.ch/simulations/1d/point/simstra
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_SEA_URL = "https://marine-api.open-meteo.com/v1/marine"
 OPEN_METEO_ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
+
+# What the sensor's source attribute says; None is NOAA.
+SOURCE_NAMES = {
+    None: "NOAA",
+    SOURCE_ALPLAKES: "Alplakes",
+    SOURCE_OPEN_METEO: "Open-Meteo",
+    SOURCE_OPEN_METEO_SEA: "Open-Meteo",
+}
 
 # The licences of Alplakes and Open-Meteo ask for the credit.
 ATTRIBUTIONS = {

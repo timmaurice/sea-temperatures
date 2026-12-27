@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    ATTR_LATITUDE,
+    ATTR_LONGITUDE,
+    UnitOfLength,
+    UnitOfSpeed,
+    UnitOfTemperature,
+)
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
@@ -16,15 +24,15 @@ from . import build_unique_id, entry_location_key
 from .const import (
     ATTRIBUTIONS,
     CONF_AREA,
-    CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_DISPLAY_NAME,
-    CONF_PATH,
     CONF_PLACE,
     CONF_SOURCE,
     DOMAIN,
     NOAA_INFO_URL,
     SOURCE_INFO_URLS,
+    SOURCE_NAMES,
+    SOURCE_OPEN_METEO_SEA,
 )
 from .coordinator import SeaTemperatureConfigEntry, SeaTemperatureCoordinator
 
@@ -47,6 +55,27 @@ SENSORS: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
+# Added once there is a value: not every sea is in the models, and no lake is asked.
+# The keys are those of the sea state, and must not contain "_" (see the migration).
+SEA_STATE_SENSORS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="waves",
+        translation_key="waves",
+        native_unit_of_measurement=UnitOfLength.METERS,
+        suggested_display_precision=1,
+        device_class=SensorDeviceClass.DISTANCE,
+        state_class=SensorStateClass.MEASUREMENT,
+    ),
+    SensorEntityDescription(
+        key="current",
+        translation_key="current",
+        native_unit_of_measurement=UnitOfSpeed.KILOMETERS_PER_HOUR,
+        suggested_display_precision=1,
+        device_class=SensorDeviceClass.SPEED,
+        state_class=SensorStateClass.MEASUREMENT,
+    ),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -61,6 +90,24 @@ async def async_setup_entry(
     ]
 
     async_add_entities(sensors)
+
+    added: set[str] = set()
+
+    @callback
+    def add_sea_state() -> None:
+        new = [
+            description
+            for description in SEA_STATE_SENSORS
+            if description.key in coordinator.sea_state.keys() - added
+        ]
+        added.update(description.key for description in new)
+        if new:
+            async_add_entities(
+                SeaStateSensor(coordinator, entry, description) for description in new
+            )
+
+    entry.async_on_unload(coordinator.async_add_listener(add_sea_state))
+    add_sea_state()
 
 
 class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
@@ -135,9 +182,17 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         if "charts" in data:
             attrs["charts"] = data["charts"]
 
+        attrs["source"] = SOURCE_NAMES[data.get(CONF_SOURCE)]
+        # Missing where the source does not say.
+        if data.get("ice") is not None:
+            attrs["ice"] = data["ice"]
+        # Where the reading is for, which is not exactly the place.
+        for key in (ATTR_LATITUDE, ATTR_LONGITUDE):
+            if key in self._entry.data:
+                attrs[key] = self._entry.data[key]
         attrs["place"] = self._place_name
         # Which of these are known depends on how the entry was made.
-        for key in (CONF_CONTINENT, CONF_COUNTRY, CONF_AREA, CONF_PATH):
+        for key in (CONF_COUNTRY, CONF_AREA):
             if key in self._entry.data:
                 attrs[key] = self._entry.data[key]
 
@@ -154,4 +209,36 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
             "configuration_url": SOURCE_INFO_URLS.get(
                 self._entry.data.get(CONF_SOURCE), NOAA_INFO_URL
             ),
+        }
+
+
+class SeaStateSensor(SeaTemperatureSensor):
+    """The waves or the current at a place by the sea."""
+
+    @property
+    def _reading(self) -> dict[str, Any]:
+        return self.coordinator.sea_state.get(self.entity_description.key, {})
+
+    @property
+    def available(self) -> bool:
+        """Return whether there is a value: it comes apart from the temperature."""
+        return super().available and bool(self._reading)
+
+    @property
+    def attribution(self) -> str:
+        """Return the credit, which is never NOAA's."""
+        return ATTRIBUTIONS[SOURCE_OPEN_METEO_SEA]
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the wave height or the speed of the current."""
+        return self._reading.get("value")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, float | str]:
+        """Return the time, the direction in degrees and the period in seconds."""
+        return {
+            key: value
+            for key, value in self._reading.items()
+            if key != "value" and value is not None
         }

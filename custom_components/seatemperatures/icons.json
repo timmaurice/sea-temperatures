@@ -1,0 +1,12 @@
+{
+  "entity": {
+    "sensor": {
+      "waves": {
+        "default": "mdi:waves"
+      },
+      "current": {
+        "default": "mdi:waves-arrow-right"
+      }
+    }
+  }
+}

@@ -9,10 +9,12 @@ import pytest
 from custom_components.seatemperatures import build_unique_id, entry_location_key
 from custom_components.seatemperatures.const import (
     CONF_AREA,
-    CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_PATH,
     CONF_PLACE,
+    SOURCE_ALPLAKES,
+    SOURCE_OPEN_METEO,
+    SOURCE_OPEN_METEO_SEA,
 )
 from custom_components.seatemperatures.sensor import (
     SENSORS,
@@ -49,7 +51,6 @@ def _entry(path: str = SYLT_PATH, place: str = "Island of Sylt") -> SimpleNamesp
         data={
             CONF_PLACE: place,
             CONF_PATH: path,
-            CONF_CONTINENT: "Europe",
             CONF_COUNTRY: "Germany",
             CONF_AREA: "Schleswig-Holstein",
         },
@@ -67,7 +68,8 @@ def _sensor(entry: SimpleNamespace, data: dict | None = None) -> SeaTemperatureS
 async def test_platform_setup_reads_the_coordinator_from_the_entry() -> None:
     """The coordinator is handed over on entry.runtime_data, not hass.data."""
     entry = _entry()
-    entry.runtime_data = MagicMock()
+    entry.runtime_data = MagicMock(sea_state={})
+    entry.async_on_unload = MagicMock()
     hass = MagicMock()
     hass.data = {}
     async_add_entities = MagicMock()
@@ -153,7 +155,22 @@ async def test_extra_state_attributes_still_carry_the_chart() -> None:
     assert attrs["yesterday"] == pytest.approx(11.7)
     assert attrs["average_avg"] == pytest.approx(12.13)
     assert len(attrs["charts"]["last_thirty"]["series"]) == 30
-    assert attrs["path"] == SYLT_PATH
+    # Only the entry needs these, which come from the former data source.
+    assert not {"continent", "path"} & set(attrs)
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        (None, "NOAA"),
+        (SOURCE_ALPLAKES, "Alplakes"),
+        (SOURCE_OPEN_METEO, "Open-Meteo"),
+        (SOURCE_OPEN_METEO_SEA, "Open-Meteo"),
+    ],
+)
+async def test_every_sensor_names_its_source(source: str | None, name: str) -> None:
+    sensor = _sensor(_entry(), _payload() | {"source": source})
+    assert sensor.extra_state_attributes["source"] == name
 
 
 async def test_device_name_uses_display_name_only_when_stored() -> None:

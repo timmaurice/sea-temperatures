@@ -65,13 +65,15 @@ MIN_NOAA_LAKE_SIZE = 1.0
 # Requests to NOAA at the same time: readings, and the history behind them.
 NOAA_READINGS_AT_ONCE = 2
 NOAA_HISTORY_AT_ONCE = 1
+# Open-Meteo refused one of eleven requests at the same time.
+OPEN_METEO_AT_ONCE = 3
 # Seconds NOAA is left alone after it could not be reached while Open-Meteo could.
 # Every place would otherwise wait for its own timeout.
 NOAA_PAUSE = 600
-# Seconds NOAA is skipped after a timeout: for the places already in the queue, as
+# Seconds NOAA or Open-Meteo is skipped after a timeout: for the places already in the queue, as
 # Home Assistant's start would otherwise wait for one timeout after the other. Over
 # before a failed setup is retried, so that a slow network start is not an outage.
-NOAA_TIMEOUT_PAUSE = 3
+TIMEOUT_PAUSE = 3
 # How long NOAA's last readings stand in for new ones, before Open-Meteo does: it
 # measures differently, so the sensor should not jump with every short outage.
 NOAA_KEEP = timedelta(days=1)
@@ -110,6 +112,23 @@ OPEN_METEO_STEPS = (-0.1, -0.05, 0, 0.05, 0.1)
 # The points tried around a place at the sea; none is further than FAR_SEA_KM.
 OPEN_METEO_SEA_STEPS = (-0.15, 0, 0.15)
 SEA_SURFACE = "sea_surface_temperature"
+# What the sensors for waves and current show, and the attributes with it.
+SEA_STATE = {
+    "waves": {
+        "value": "wave_height",
+        "direction": "wave_direction",
+        "period": "wave_period",
+    },
+    "current": {
+        "value": "ocean_current_velocity",
+        "direction": "ocean_current_direction",
+    },
+}
+
+# From this share of ice on, a cell counts as covered. The usual limit for maps.
+ICE_SHARE = 0.15
+# Lakes warmer than this, in °C at 1 m depth, are not asked about ice.
+ICE_POSSIBLE = 5.0
 
 CHART_DAYS = 30
 AVERAGE_YEARS = 10
@@ -173,6 +192,7 @@ class Reading(NamedTuple):
     latitude: float
     longitude: float
     celsius: float
+    ice: bool = False
 
 
 class Place(NamedTuple):
@@ -193,7 +213,7 @@ class Place(NamedTuple):
 
     @property
     def display_name(self) -> str:
-        """Return the name with area and country: "Corfu (Ionian Islands, Greece)"."""
+        """Return the name with area and country: "Barcelona (Catalonia, Spain)"."""
         qualifier = ", ".join(part for part in (self.area, self.country) if part)
         return f"{self.name} ({qualifier})" if qualifier else self.name
 
@@ -307,7 +327,9 @@ class SeaTemperatureAPI:
         self.hass = hass
         self._headers = {"User-Agent": DEFAULT_USER_AGENT}
         self._noaa_average: tuple[date, dict[str, float]] | None = None
-        self._noaa_days: tuple[datetime, dict[date, float]] | None = None
+        self._noaa_days: tuple[datetime, dict[date, float], bool] | None = None
+        # Whether there is ice on the water; None where the source does not say.
+        self._ice: bool | None = None
         # None where Alplakes has no value for a day.
         self._lake_history: dict[date, float | None] = {}
 
@@ -327,6 +349,22 @@ class SeaTemperatureAPI:
                 getattr(err, "status", None),
             ) from err
 
+    async def _get_open_meteo(self, url: str, params: Mapping[str, Any]) -> str:
+        """Fetch from Open-Meteo, a few places at a time."""
+        queue = self.hass.data.setdefault(DOMAIN, {}).setdefault(
+            "open_meteo_queue", asyncio.Semaphore(OPEN_METEO_AT_ONCE)
+        )
+        shared = self.hass.data[DOMAIN]
+        async with queue:
+            if time.monotonic() < shared.get("open_meteo_next", 0):
+                raise SeaTemperatureError("Open-Meteo did not answer a moment ago")
+            try:
+                return await self._get(f"{url}?{urlencode(params)}")
+            except SeaTemperatureError as err:
+                if isinstance(err.__cause__, TimeoutError):
+                    shared["open_meteo_next"] = time.monotonic() + TIMEOUT_PAUSE
+                raise
+
     async def _query(
         self, dataset: str, days: str, latitude: str, longitude: str
     ) -> list[Reading]:
@@ -343,26 +381,36 @@ class SeaTemperatureAPI:
                 NOAA_HISTORY_AT_ONCE if history else NOAA_READINGS_AT_ONCE
             ),
         )
+        section = f"[{days}][0][{latitude}][{longitude}]"
         async with queue:
             if time.monotonic() < self.hass.data[DOMAIN].get("noaa_next", 0):
                 raise SeaTemperatureError("NOAA could not be reached a moment ago")
             try:
                 text = await self._get(
-                    f"{ERDDAP_URL}/{dataset}.json"
-                    f"?sst[{days}][0][{latitude}][{longitude}]"
+                    f"{ERDDAP_URL}/{dataset}.json?sst{section}"
+                    + ("" if history else f",ice{section}")
                 )
             except SeaTemperatureError as err:
                 # The history is slow by nature, which says nothing about readings.
                 if not history and isinstance(err.__cause__, TimeoutError):
                     self.hass.data[DOMAIN]["noaa_next"] = max(
                         self.hass.data[DOMAIN].get("noaa_next", 0),
-                        time.monotonic() + NOAA_TIMEOUT_PAUSE,
+                        time.monotonic() + TIMEOUT_PAUSE,
                     )
                 raise
         try:
             return [
-                Reading(date.fromisoformat(day[:10]), lat, lon, float(sst))
-                for day, _depth, lat, lon, sst in json.loads(text)["table"]["rows"]
+                Reading(
+                    date.fromisoformat(day[:10]),
+                    lat,
+                    lon,
+                    float(sst),
+                    # Empty where there is none.
+                    any(share is not None and share >= ICE_SHARE for share in ice),
+                )
+                for day, _depth, lat, lon, sst, *ice in json.loads(text)["table"][
+                    "rows"
+                ]
                 if sst is not None
             ]
         except (KeyError, TypeError, ValueError) as err:
@@ -573,7 +621,7 @@ class SeaTemperatureAPI:
             "past_days": past_days,
             "forecast_days": 1,
         }
-        text = await self._get(f"{OPEN_METEO_SEA_URL}?{urlencode(params)}")
+        text = await self._get_open_meteo(OPEN_METEO_SEA_URL, params)
         try:
             answers = json.loads(text)
             # A single point comes without the list around it.
@@ -629,6 +677,7 @@ class SeaTemperatureAPI:
         except SeaTemperatureError as err:
             now = datetime.now(UTC)
             if self._noaa_days and now - self._noaa_days[0] < NOAA_KEEP:
+                self._ice = self._noaa_days[2]
                 return self._noaa_days[1], None
             try:
                 days = await self._get_sea_days(latitude, longitude, err)
@@ -639,7 +688,8 @@ class SeaTemperatureAPI:
                 raise
             return days, SOURCE_OPEN_METEO_SEA
         days = {reading.day: reading.celsius for reading in readings}
-        self._noaa_days = (datetime.now(UTC), days)
+        self._ice = bool(readings) and max(readings).ice
+        self._noaa_days = (datetime.now(UTC), days, self._ice)
         return days, None
 
     async def _find_alpine_lake(
@@ -710,8 +760,8 @@ class SeaTemperatureAPI:
 
     async def _get_elevation(self, latitude: float, longitude: float) -> float:
         """Return the height of a point in metres."""
-        text = await self._get(
-            f"{OPEN_METEO_ELEVATION_URL}?latitude={latitude}&longitude={longitude}"
+        text = await self._get_open_meteo(
+            OPEN_METEO_ELEVATION_URL, {"latitude": latitude, "longitude": longitude}
         )
         try:
             return float(json.loads(text)["elevation"][0])
@@ -735,7 +785,7 @@ class SeaTemperatureAPI:
             "past_days": past_days,
             "forecast_days": 1,
         }
-        text = await self._get(f"{OPEN_METEO_URL}?{urlencode(params)}")
+        text = await self._get_open_meteo(OPEN_METEO_URL, params)
         try:
             answers = json.loads(text)
             # A single point comes without the list around it.
@@ -794,12 +844,17 @@ class SeaTemperatureAPI:
         """Fetch the readings of the water an entry points at."""
         latitude, longitude = entry_data[CONF_LATITUDE], entry_data[CONF_LONGITUDE]
         source = entry_data.get(CONF_SOURCE)
+        self._ice = None
         if source == SOURCE_ALPLAKES:
             by_day = await self._get_alplakes_days(
                 entry_data[CONF_LAKE],
                 datetime.now(UTC) - timedelta(days=CHART_DAYS - 1),
                 datetime.now(UTC),
             )
+            if by_day:
+                self._ice = await self._has_lake_ice(
+                    entry_data[CONF_LAKE], by_day[max(by_day)]
+                )
         elif source == SOURCE_OPEN_METEO:
             by_day = await self._get_model_days(latitude, longitude)
         elif source == SOURCE_OPEN_METEO_SEA:
@@ -825,6 +880,7 @@ class SeaTemperatureAPI:
         return {
             "date": latest.isoformat(),
             "source": source,
+            "ice": self._ice,
             "sst": sst,
             "charts": {
                 "last_thirty": {
@@ -834,20 +890,59 @@ class SeaTemperatureAPI:
             },
         }
 
+    async def get_sea_state(self, entry_data: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the waves and the current at sea, each only where there is a model."""
+        params = {
+            "latitude": entry_data[CONF_LATITUDE],
+            "longitude": entry_data[CONF_LONGITUDE],
+            "current": ",".join(
+                name for fields in SEA_STATE.values() for name in fields.values()
+            ),
+        }
+        text = await self._get_open_meteo(OPEN_METEO_SEA_URL, params)
+        try:
+            current = json.loads(text)["current"]
+            # In UTC, but without saying so.
+            asked = datetime.fromisoformat(current["time"]).replace(tzinfo=UTC)
+            return {
+                key: {field: current[name] for field, name in fields.items()}
+                | {"time": asked.isoformat()}
+                for key, fields in SEA_STATE.items()
+                if current[fields["value"]] is not None
+            }
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from Open-Meteo: {err}"
+            ) from err
+
+    async def _has_lake_ice(self, lake: str, celsius: float) -> bool | None:
+        """Tell whether an Alplakes lake has ice, or None if that is not known."""
+        if celsius > ICE_POSSIBLE:
+            return False
+        now = datetime.now(UTC)
+        try:
+            thickness = await self._get_alplakes_days(
+                lake, now - timedelta(days=1), now, "TotalIceH"
+            )
+        except SeaTemperatureError as err:
+            _LOGGER.debug("No ice data: %s", err)
+            return None
+        return thickness[max(thickness)] > 0 if thickness else None
+
     async def _get_alplakes_days(
-        self, lake: str, start: datetime, end: datetime
+        self, lake: str, start: datetime, end: datetime, variable: str = "T"
     ) -> dict[date, float]:
-        """Return the daily means of a lake at 1 m depth."""
+        """Return the daily means of a lake: at 1 m depth, or its ice in metres."""
         text = await self._get(
             f"{ALPLAKES_POINT_URL}/{lake}/{start:%Y%m%d}0000/{end:%Y%m%d%H%M}/1"
-            "?resample=daily"
+            f"?resample=daily&variables={variable}"
         )
         try:
             answer = json.loads(text)
             return {
                 date.fromisoformat(day[:10]): float(value)
                 for day, value in zip(
-                    answer["time"], answer["variables"]["T"]["data"], strict=True
+                    answer["time"], answer["variables"][variable]["data"], strict=True
                 )
                 if value is not None
             }
@@ -865,6 +960,7 @@ class SeaTemperatureAPI:
             answer["hourly"]["time"], answer["hourly"]["surface_temperature"]
         )
         # Fresh water is never below 0 °C; the model then reports its ice.
+        self._ice = bool(days) and days[max(days)] < 0
         return {day: max(0.0, mean) for day, mean in days.items()}
 
     async def load_history(self, entry_data: Mapping[str, Any], day: date) -> None:

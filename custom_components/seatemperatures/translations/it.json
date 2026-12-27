@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Cerca un luogo",
-        "description": "Inserisci una spiaggia, una località o un'isola, ad esempio \"Corfù, Grecia\". Il testo di ricerca viene inviato a OpenStreetMap.",
+        "description": "Inserisci una spiaggia, una località o un'isola, ad esempio \"Barcellona, Spagna\". Il testo di ricerca viene inviato a OpenStreetMap.",
         "data": {
           "query": "Ricerca"
         }
@@ -40,6 +40,16 @@
         "data": {
           "scan_interval_hours": "Intervallo di aggiornamento (ore)"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "waves": {
+        "name": "Altezza delle onde"
+      },
+      "current": {
+        "name": "Corrente"
       }
     }
   }

@@ -89,6 +89,8 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         self._place_name = entry.data.get(CONF_PLACE, "Unknown")
         self._api = SeaTemperatureAPI(hass)
+        # Waves and current, by sensor; empty away from the sea.
+        self.sea_state: dict[str, dict[str, Any]] = {}
 
         super().__init__(
             hass,
@@ -249,8 +251,22 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._async_add_average(date.fromisoformat(data["date"])),
                 f"{self.name} average",
             )
+        if data["source"] in (None, SOURCE_OPEN_METEO_SEA):
+            # In the background as well: the temperature does not depend on it.
+            self.config_entry.async_create_background_task(
+                self.hass, self._async_update_sea_state(), f"{self.name} sea state"
+            )
 
         return data
+
+    async def _async_update_sea_state(self) -> None:
+        """Fetch the waves and the current."""
+        try:
+            self.sea_state = await self._api.get_sea_state(self.config_entry.data)
+        except SeaTemperatureError as err:
+            _LOGGER.debug("No waves and current: %s", err)
+            self.sea_state = {}
+        self.async_update_listeners()
 
     async def _async_add_average(self, day: date) -> None:
         """Load the history of the place and add its average to the current data."""

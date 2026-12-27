@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Ort suchen",
-        "description": "Geben Sie einen Strand, einen Ort oder eine Insel ein, zum Beispiel \"Korfu, Griechenland\". Der Suchtext wird an OpenStreetMap gesendet.",
+        "description": "Geben Sie einen Strand, einen Ort oder eine Insel ein, zum Beispiel \"Barcelona, Spanien\". Der Suchtext wird an OpenStreetMap gesendet.",
         "data": {
           "query": "Suche"
         }
@@ -40,6 +40,16 @@
         "data": {
           "scan_interval_hours": "Aktualisierungsintervall (Stunden)"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "waves": {
+        "name": "Wellenhöhe"
+      },
+      "current": {
+        "name": "Strömung"
       }
     }
   }

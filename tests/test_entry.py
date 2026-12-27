@@ -19,7 +19,6 @@ from custom_components.seatemperatures.config_flow import (
 )
 from custom_components.seatemperatures.const import (
     CONF_AREA,
-    CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_PATH,
     CONF_PLACE,
@@ -58,7 +57,6 @@ def _entry(**kwargs) -> SimpleNamespace:
         "data": {
             CONF_PLACE: "Island of Sylt",
             CONF_PATH: SYLT_PATH,
-            CONF_CONTINENT: "Europe",
             CONF_COUNTRY: "Germany",
             CONF_AREA: "Schleswig-Holstein",
         },

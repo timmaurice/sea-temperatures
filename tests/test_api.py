@@ -47,6 +47,8 @@ from custom_components.seatemperatures.const import (
 )
 from custom_components.seatemperatures.parser import validate_location_path
 
+# The original, which conftest.py replaces.
+GET_SEA_STATE = SeaTemperatureAPI.get_sea_state
 RECENT = re.compile(DATASET_RECENT)
 HISTORY = re.compile(DATASET_HISTORY)
 PATH = "/europe/germany/island-of-sylt/"
@@ -598,12 +600,14 @@ async def test_readings_of_a_lake_from_the_weather_model(
     readings = await SeaTemperatureAPI(hass).get_temperatures(data)
     assert readings["date"] == datetime.now(UTC).date().isoformat()
     assert readings["sst"]["last_week"] == 6.0
+    assert readings["ice"] is False
     assert "average" not in readings["sst"]
 
     aioclient_mock.clear_requests()
     aioclient_mock.get(MODEL, json=_model(1, water=(0,), mean=-4.0)[0])
     readings = await SeaTemperatureAPI(hass).get_temperatures(data)
     assert readings["sst"]["today"] == 0.0
+    assert readings["ice"] is True
 
 
 @pytest.mark.parametrize("source", [SOURCE_OPEN_METEO, SOURCE_OPEN_METEO_SEA])
@@ -627,6 +631,184 @@ async def test_a_day_that_has_just_begun_is_no_change(
     chart = data["charts"]["last_thirty"]
     assert chart["series"] == [11.0] * 30
     assert chart["labels"][0] == "2026-11-28"
+
+
+@pytest.mark.parametrize(
+    ("share", "ice"), [(None, False), (0.1, False), (0.15, True), (0.99, True)]
+)
+async def test_ice_on_the_sea(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    share: float | None,
+    ice: bool,
+) -> None:
+    table = _month()
+    # The ice of the days before does not count.
+    for row in table["table"]["rows"]:
+        row.append(0.5)
+    table["table"]["rows"][-1][-1] = share
+    aioclient_mock.get(RECENT, json=table)
+    api = SeaTemperatureAPI(hass)
+    assert (await api.get_temperatures(CELL))["ice"] is ice
+    assert ",ice%5Blast-29:last%5D" in _urls(aioclient_mock, RECENT)[0]
+
+    # Kept with the readings during a short outage, unknown from Open-Meteo.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(SEA, json=_sea())
+    assert (await api.get_temperatures(CELL))["ice"] is ice
+    assert (await SeaTemperatureAPI(hass).get_temperatures(CELL))["ice"] is None
+
+
+@pytest.mark.parametrize(
+    ("celsius", "answer", "ice"),
+    [
+        (1.2, {"thickness": [0.0, 0.2]}, True),
+        (1.2, {"thickness": [0.1, 0.0]}, False),
+        (1.2, {"thickness": []}, None),
+        (1.2, {"status": 400}, None),
+        # Not asked at all: there is no mock for it.
+        (8.0, None, False),
+    ],
+)
+async def test_ice_on_an_alpine_lake(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    celsius: float,
+    answer: dict | None,
+    ice: bool | None,
+) -> None:
+    today = datetime.now(UTC).date()
+    aioclient_mock.get(
+        re.compile(r"/como/.*variables=T$"), json=_lake_answer(today, [celsius])
+    )
+    if answer and "thickness" in answer:
+        thickness = _lake_answer(today - timedelta(days=1), answer["thickness"])
+        thickness["variables"] = {"TotalIceH": thickness["variables"]["T"]}
+        answer = {"json": thickness}
+    if answer:
+        aioclient_mock.get(re.compile(r"/como/.*variables=TotalIceH$"), **answer)
+
+    data = await SeaTemperatureAPI(hass).get_temperatures(COMO)
+    assert data["sst"]["today"] == celsius
+    assert data["ice"] is ice
+
+
+WAVES = {"wave_height": 1.24, "wave_direction": 268, "wave_period": 6.25}
+NO_WAVES = dict.fromkeys(WAVES)
+CURRENT = {"ocean_current_velocity": 4.0, "ocean_current_direction": 82}
+NO_CURRENT = dict.fromkeys(CURRENT)
+AT = {"time": "2026-12-27T22:15"}
+
+
+async def test_waves_and_current_at_the_sea(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(SEARCH, json=[SYLT])
+    aioclient_mock.get(HISTORY, json=_table())
+    aioclient_mock.get(re.compile(r"sst%5Blast%5D"), json=CELLS)
+    aioclient_mock.get(RECENT, json=_month())
+
+    def sensor(key: str):
+        return hass.states.get(f"sensor.seatemperatures_sylt_{key}")
+
+    async def refresh(entry, **answer) -> None:
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(HISTORY, json=_table())
+        aioclient_mock.get(RECENT, json=_month())
+        aioclient_mock.get(SEA, **answer)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    with patch.object(SeaTemperatureAPI, "get_sea_state", GET_SEA_STATE):
+        aioclient_mock.get(SEA, json={"current": WAVES | NO_CURRENT | AT})
+        entry = (await _add(hass, "Sylt"))["result"]
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+        assert sensor("waves").state == "1.24"
+        attributes = sensor("waves").attributes
+        assert (attributes["direction"], attributes["period"]) == (268, 6.25)
+        assert attributes["time"] == "2026-12-27T22:15:00+00:00"
+        assert attributes["friendly_name"].endswith(" Wave height")
+        assert "Open-Meteo" in attributes["attribution"]
+        # Those of the temperature do not belong here; the card goes by them.
+        assert not {"yesterday", "charts", "latitude"} & set(attributes)
+        assert sensor("current") is None
+
+        # The model covers the place now.
+        await refresh(entry, json={"current": NO_WAVES | CURRENT | AT})
+        assert sensor("current").state == "4.0"
+        assert sensor("current").attributes["direction"] == 82
+        assert sensor("waves").state == "unavailable"
+
+        # The temperature does not depend on it.
+        await refresh(entry, status=429)
+        assert sensor("current").state == "unavailable"
+        assert sensor("today").state == "4.0"
+
+
+async def test_a_lake_has_no_waves(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    lake = {CONF_SOURCE: SOURCE_OPEN_METEO, CONF_LATITUDE: 46.8, CONF_LONGITUDE: 17.7}
+    aioclient_mock.get(MODEL, json=_model(1, water=(0,)))
+    entry = MockConfigEntry(domain=DOMAIN, version=4, data={CONF_PLACE: "B"} | lake)
+    entry.add_to_hass(hass)
+    with patch.object(SeaTemperatureAPI, "get_sea_state") as asked:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    asked.assert_not_called()
+    attributes = hass.states.get("sensor.seatemperatures_b_today").attributes
+    assert (attributes["latitude"], attributes["longitude"]) == (46.8, 17.7)
+    assert attributes["ice"] is False
+
+
+async def test_lakes_do_not_queue_for_the_same_timeout(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """Home Assistant's start took 30 s longer for every three lakes."""
+
+    async def hang(*_args):
+        await asyncio.sleep(0)
+        raise TimeoutError
+
+    aioclient_mock.get(MODEL, side_effect=hang)
+    lake = {CONF_SOURCE: SOURCE_OPEN_METEO, CONF_LATITUDE: 46.8, CONF_LONGITUDE: 17.7}
+    errors = await asyncio.gather(
+        *(SeaTemperatureAPI(hass).get_temperatures(lake) for _ in range(12)),
+        return_exceptions=True,
+    )
+    assert all(isinstance(error, SeaTemperatureError) for error in errors)
+    assert len(_urls(aioclient_mock, MODEL)) == 3
+
+    # Over before Home Assistant tries a failed setup again.
+    freezer.tick(5)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(MODEL, json=_model(1, water=(0,)))
+    assert (await SeaTemperatureAPI(hass).get_temperatures(lake))["sst"]["today"] == 6.0
+
+
+async def test_open_meteo_is_not_asked_for_everything_at_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """It refuses too many requests at the same time."""
+    running = most = 0
+
+    async def answer(method, url, _data):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return AiohttpClientMockResponse(
+            method, url, json={"current": WAVES | CURRENT | AT}
+        )
+
+    aioclient_mock.get(SEA, side_effect=answer)
+    await asyncio.gather(
+        *(GET_SEA_STATE(SeaTemperatureAPI(hass), CELL) for _ in range(12))
+    )
+    assert most == 3
 
 
 async def test_an_older_lake_entry_is_found_by_its_name(
@@ -1302,6 +1484,7 @@ async def test_an_older_entry_starts_without_noaa_and_returns_to_it(
     state = hass.states.get(entity_id)
     assert state.state == "6.8"
     assert "Open-Meteo" in state.attributes["attribution"]
+    assert state.attributes["source"] == "Open-Meteo"
     assert "average_avg" not in state.attributes
 
     def noaa(cells: dict) -> None:
@@ -1323,4 +1506,5 @@ async def test_an_older_entry_starts_without_noaa_and_returns_to_it(
     assert (entry.data[CONF_LATITUDE], entry.data[CONF_LONGITUDE]) == (54.875, 8.375)
     state = hass.states.get(entity_id)
     assert state.state == "4.0"
+    assert state.attributes["source"] == "NOAA"
     assert "attribution" not in state.attributes

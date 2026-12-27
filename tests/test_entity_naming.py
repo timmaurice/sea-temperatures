@@ -18,7 +18,6 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.seatemperatures import build_unique_id
 from custom_components.seatemperatures.const import (
     CONF_AREA,
-    CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_PATH,
     CONF_PLACE,
@@ -28,6 +27,7 @@ from custom_components.seatemperatures.const import (
 SYLT_PATH = "/europe/germany/island-of-sylt/"
 ENTITY_ID = "sensor.seatemperatures_island_of_sylt_today"
 PAYLOAD = {
+    "source": None,
     "date": "2026-05-21",
     "sst": {
         "today": 11.83,
@@ -54,7 +54,6 @@ async def _setup_over_an_old_registry_entry(
         data={
             CONF_PLACE: "Island of Sylt",
             CONF_PATH: SYLT_PATH,
-            CONF_CONTINENT: "Europe",
             CONF_COUNTRY: "Germany",
             CONF_AREA: "Schleswig-Holstein",
         },
@@ -86,6 +85,7 @@ async def _setup_over_an_old_registry_entry(
             return_value={"latitude": 54.875, "longitude": 8.375}
         )
         api.return_value.get_temperatures = AsyncMock(return_value=PAYLOAD)
+        api.return_value.get_sea_state = AsyncMock(return_value={})
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
