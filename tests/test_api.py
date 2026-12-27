@@ -1,742 +1,426 @@
 from __future__ import annotations
 
-import json
-import logging
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+import re
+from datetime import date, timedelta
+from unittest.mock import patch
 
-import aiohttp
 import pytest
-from homeassistant.helpers.selector import SelectSelector
-from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.seatemperatures import async_migrate_entry
 from custom_components.seatemperatures.api import (
-    MAP_LOCATIONS_TTL,
-    REQUEST_TIMEOUT,
     SeaTemperatureAPI,
     SeaTemperatureError,
-    parse_map_locations,
-)
-from custom_components.seatemperatures.config_flow import (
-    CONTINENT_NAMES,
-    SeaTemperatureConfigFlow,
-    build_display_name,
 )
 from custom_components.seatemperatures.const import (
     CONF_AREA,
-    CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_DISPLAY_NAME,
     CONF_PATH,
     CONF_PLACE,
-    CONF_PLACE_ID,
+    DATASET_HISTORY,
+    DATASET_RECENT,
     DOMAIN,
+    LEGACY_BASE_URL,
+    SEARCH_URL,
 )
-from custom_components.seatemperatures.coordinator import SeaTemperatureCoordinator
-from custom_components.seatemperatures.parser import (
-    parse_location_page,
-    validate_location_path,
+from custom_components.seatemperatures.parser import validate_location_path
+
+RECENT = re.compile(DATASET_RECENT)
+HISTORY = re.compile(DATASET_HISTORY)
+PATH = "/europe/germany/island-of-sylt/"
+LEGACY_PAGE = '{"@type":"GeoCoordinates","latitude":54.9085342,"longitude":8.3098216}'
+LATEST = date(2026, 12, 25)
+
+
+@pytest.fixture(autouse=True)
+def _no_card_registration(enable_custom_integrations: None):
+    """The card registration in async_setup is not what is under test."""
+    with patch("custom_components.seatemperatures.async_setup", return_value=True):
+        yield
+
+
+def _table(*rows: tuple[date, float, float, float | None]) -> dict:
+    """An ERDDAP answer."""
+    return {
+        "table": {
+            "rows": [
+                [f"{day}T12:00:00Z", 0, lat, lon, sst] for day, lat, lon, sst in rows
+            ]
+        }
+    }
+
+
+def _month(missing: int | None = None) -> dict:
+    """30 days up to LATEST, each 0.1 °C colder than the one before."""
+    return _table(
+        *(
+            (LATEST - timedelta(days=ago), 54.875, 8.375, round(4 + ago / 10, 2))
+            for ago in range(29, -1, -1)
+            if ago != missing
+        )
+    )
+
+
+# Sylt itself is land in the grid; the cell to the west is the closest at sea.
+CELLS = _table(
+    (LATEST, 54.875, 8.125, 5.53),
+    (LATEST, 54.875, 8.375, 4.4),
+    (LATEST, 54.875, 8.625, None),
+    (LATEST, 55.125, 8.375, 4.46),
 )
-
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
-pytestmark = pytest.mark.asyncio
+LAND = _table((LATEST, 48.125, 11.625, None))
 
 
-@pytest.fixture
-def mock_hass():
-    """Mock Home Assistant object."""
-    hass = AsyncMock()
-    hass.data = {}
-    hass.config_entries = SimpleNamespace(async_update_entry=MagicMock())
-    hass.loop = MagicMock()
-    hass.async_add_executor_job.side_effect = lambda job: job()
-    return hass
-
-
-def load_fixture(name: str) -> str:
-    """Load an HTML fixture by name."""
-    return (FIXTURES_DIR / name).read_text(encoding="utf-8")
-
-
-async def test_parse_location_page_from_copenhagen_fixture() -> None:
-    """Parse a standard location page fixture."""
-    data = parse_location_page(load_fixture("copenhagen.html"))
-
-    assert data.date == "2026-05-21"
-    assert data.today == pytest.approx(11.83)
-    assert data.yesterday == pytest.approx(11.7)
-    assert data.average_avg == pytest.approx(12.126000000000001)
-    assert data.average_min == pytest.approx(10.85)
-    assert data.average_max == pytest.approx(13.67)
-    assert data.last_week == pytest.approx(10.31)
-    assert data.trend_labels is not None
-    assert data.trend_labels[0] == "2026-04-22"
-    assert data.trend_labels[-1] == "2026-05-21"
-    assert data.trend_temps_c is not None
-    assert data.trend_temps_c[-1] == pytest.approx(11.83)
-
-
-async def test_parse_location_page_is_not_location_specific() -> None:
-    """Parse a second fixture to prove the parser is generic."""
-    data = parse_location_page(load_fixture("miami_beach.html"))
-
-    assert data.today == pytest.approx(27.97)
-    assert data.yesterday == pytest.approx(27.95)
-    assert data.average_avg == pytest.approx(27.784999999999997)
-    assert data.average_min == pytest.approx(26.47)
-    assert data.average_max == pytest.approx(28.71)
-    assert data.last_week == pytest.approx(28.5)
-
-
-async def test_parse_location_page_tolerates_missing_values() -> None:
-    """Missing values should produce None instead of crashing."""
-    data = parse_location_page("<html><body><h1>No chart</h1></body></html>")
-
-    assert data.today is None
-    assert data.yesterday is None
-    assert data.average_avg is None
-    assert data.average_min is None
-    assert data.average_max is None
-    assert data.last_week is None
-    assert data.trend_labels is None
-    assert data.trend_temps_c is None
-
-
-async def test_parse_location_page_tolerates_malformed_chart_json(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Malformed chart JSON should be ignored with a warning."""
-    html = """
-    <html><body>
-      <p>Today</p><p><span data-c="15.5">15.5</span></p>
-      <script type="application/json" data-sea-curve-payload>{broken json</script>
-    </body></html>
-    """
-
-    data = parse_location_page(html)
-
-    assert data.today == pytest.approx(15.5)
-    assert data.trend_labels is None
-    assert "Failed to parse SeaTemperatures chart payload" in caplog.text
+def _urls(aioclient_mock: AiohttpClientMocker, pattern: re.Pattern) -> list[str]:
+    return [str(c[1]) for c in aioclient_mock.mock_calls if pattern.search(str(c[1]))]
 
 
 async def test_validate_location_path() -> None:
     """Location paths should be normalized and validated."""
-    assert (
-        validate_location_path("/north-america/united-states/miami-beach")
-        == "/north-america/united-states/miami-beach/"
-    )
+    assert validate_location_path(PATH.rstrip("/")) == PATH
 
-    with pytest.raises(ValueError):
-        validate_location_path("https://seatemperatures.net/europe/denmark/copenhagen/")
-
-    with pytest.raises(ValueError):
-        validate_location_path("/../../etc/passwd")
+    for bad in ("https://example.com/europe/", "/../../etc/passwd", "", "/", "a/b"):
+        with pytest.raises(ValueError):
+            validate_location_path(bad)
 
 
-async def test_parse_map_locations() -> None:
-    """Legacy map-locations payload should support place_id migration."""
-    data = {
-        "locations": [
-            [
-                "sea-1",
-                "Ain El Turk",
-                "Algeria",
-                "",
-                "/africa/algeria/ain-el-turk/",
-                35.7438,
-                -0.7693,
-                19.1,
-            ],
-            ["broken"],
-        ]
-    }
+async def test_readings(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, json=_month())
+    aioclient_mock.get(HISTORY, json=_table())
 
-    results = parse_map_locations(data)
+    data = await SeaTemperatureAPI(hass).get_temperatures(54.875, 8.375)
 
-    assert results == {
-        "sea-1": {
-            "name": "Ain El Turk",
-            "country": "Algeria",
-            "area": "",
-            "path": "/africa/algeria/ain-el-turk/",
-        }
-    }
+    assert data["date"] == "2026-12-25"
+    assert data["sst"] == {"today": 4.0, "yesterday": 4.1, "last_week": 4.7}
+    chart = data["charts"]["last_thirty"]
+    assert len(chart["labels"]) == len(chart["series"]) == 30
+    assert (chart["labels"][0], chart["series"][0]) == ("2026-11-26", 6.9)
+    assert (chart["labels"][-1], chart["series"][-1]) == ("2026-12-25", 4.0)
 
 
-async def test_get_temperatures_from_location_page(mock_hass) -> None:
-    """The API should fetch HTML and return the legacy payload shape."""
-    api = SeaTemperatureAPI(mock_hass)
-    html = load_fixture("copenhagen.html")
+async def test_a_missing_day_is_not_replaced_by_its_neighbour(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, json=_month(missing=1))
+    aioclient_mock.get(HISTORY, json=_table())
 
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_response = AsyncMock()
-        mock_response.text.return_value = html
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
+    data = await SeaTemperatureAPI(hass).get_temperatures(54.875, 8.375)
 
-        result = await api.get_temperatures("/europe/denmark/copenhagen/")
-
-    assert result is not None
-    assert result["date"] == "2026-05-21"
-    assert result["sst"]["today"] == pytest.approx(11.83)
-    assert result["sst"]["yesterday"] == pytest.approx(11.7)
-    assert result["sst"]["last_week"] == pytest.approx(10.31)
-    assert result["sst"]["average"]["avg"] == pytest.approx(12.126000000000001)
-    assert result["charts"]["last_thirty"]["labels"][-1] == "2026-05-21"
+    assert data["sst"] == {"today": 4.0, "last_week": 4.7}
 
 
-async def test_get_location_by_place_id_uses_map_locations(mock_hass) -> None:
-    """Legacy IDs should resolve through map-locations data."""
-    api = SeaTemperatureAPI(mock_hass)
-    payload = {
-        "locations": [
-            [
-                "canonical-36",
-                "Boumerdas",
-                "Algeria",
-                "Boumerdes",
-                "/africa/algeria/boumerdas/",
-            ]
-        ]
-    }
-
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_response = AsyncMock()
-        mock_response.read.return_value = json.dumps(payload).encode()
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
-
-        result = await api.get_location_by_place_id("canonical-36")
-
-    assert result == {
-        "name": "Boumerdas",
-        "country": "Algeria",
-        "area": "Boumerdes",
-        "path": "/africa/algeria/boumerdas/",
-    }
-
-
-async def test_get_location_by_place_id_falls_back_to_sea_prefix(mock_hass) -> None:
-    """Numeric legacy IDs should resolve by prefixing sea-."""
-    api = SeaTemperatureAPI(mock_hass)
-    payload = {
-        "locations": [
-            ["sea-5484", "Acharavi", "Greece", "Corfu", "/europe/greece/acharavi/"]
-        ]
-    }
-
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_response = AsyncMock()
-        mock_response.read.return_value = json.dumps(payload).encode()
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
-
-        result = await api.get_location_by_place_id("5484")
-
-    assert result == {
-        "name": "Acharavi",
-        "country": "Greece",
-        "area": "Corfu",
-        "path": "/europe/greece/acharavi/",
-    }
-
-
-async def test_config_flow_stores_path_based_location(mock_hass) -> None:
-    """Config flow should store location metadata including the path."""
-    flow = SeaTemperatureConfigFlow()
-    flow.hass = mock_hass
-
-    locations_cache = {
-        "sea-1": {
-            "name": "Miami Beach",
-            "country": "United States",
-            "area": "Florida, United States",
-            "path": "/north-america/united-states/miami-beach/",
-        }
-    }
-
-    with patch.object(
-        SeaTemperatureAPI, "get_map_locations", AsyncMock(return_value=locations_cache)
-    ):
-        user_result = await flow.async_step_user(None)
-        assert user_result["type"] == "form"
-        assert user_result["step_id"] == "user"
-
-        user_result = await flow.async_step_user({CONF_CONTINENT: "North America"})
-        assert user_result["type"] == "form"
-        assert user_result["step_id"] == "country"
-
-        country_result = await flow.async_step_country({CONF_COUNTRY: "United States"})
-        assert country_result["type"] == "form"
-        assert country_result["step_id"] == "place"
-
-        with patch.object(flow, "async_set_unique_id", AsyncMock()), patch.object(
-            flow, "_abort_if_unique_id_configured", MagicMock()
-        ):
-            place_result = await flow.async_step_place(
-                {CONF_PLACE: "Miami Beach (Florida, United States)"}
-            )
-
-    assert place_result["type"] == "create_entry"
-    assert place_result["data"] == {
-        CONF_CONTINENT: "North America",
-        CONF_COUNTRY: "United States",
-        CONF_AREA: "Florida, United States",
-        CONF_PLACE: "Miami Beach",
-        CONF_DISPLAY_NAME: "Miami Beach (Florida, United States)",
-        CONF_PATH: "/north-america/united-states/miami-beach/",
-    }
-    assert place_result["title"] == "Miami Beach (Florida, United States) Sea Temperature"
-
-
-async def test_async_migrate_entry_from_place_id(mock_hass) -> None:
-    """Legacy config entries should migrate from place_id to path."""
-    entry = SimpleNamespace(
-        version=1,
-        entry_id="entry-1",
-        data={CONF_PLACE_ID: "sea-1", CONF_PLACE: "Legacy Name"},
-    )
-
-    with patch.object(
-        SeaTemperatureAPI,
-        "get_location_by_place_id",
-        AsyncMock(
-            return_value={
-                "name": "Ain El Turk",
-                "country": "Algeria",
-                "area": "",
-                "path": "/africa/algeria/ain-el-turk/",
-            }
+async def test_averages_start_over_after_a_gap_in_the_dataset(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Ten missing days in 2023 shift every later row of the first answer."""
+    aioclient_mock.get(RECENT, json=_month())
+    shifted = [(date(year, 12, 26), 54.875, 8.375, 5.0) for year in range(2016, 2023)]
+    shifted.append((date(2024, 1, 8), 54.875, 8.375, 99.0))
+    aioclient_mock.get(re.compile(r"2016-12-25"), json=_table(*shifted))
+    aioclient_mock.get(
+        re.compile(r"\(2023-12-25"),
+        json=_table(
+            (date(2023, 12, 22), 54.875, 8.375, 2.0),
+            (date(2024, 12, 24), 54.875, 8.375, 8.0),
+            (date(2025, 12, 24), 54.875, 8.375, 5.0),
         ),
-    ), patch(
-        # The unique_id migration is exercised in test_entry.py; here it would
-        # only drag a real entity registry into a mocked hass.
-        "custom_components.seatemperatures._async_migrate_unique_ids",
-        AsyncMock(),
-    ) as migrate_unique_ids:
-        migrated = await async_migrate_entry(mock_hass, entry)
-
-    assert migrated is True
-    migrate_unique_ids.assert_awaited_once()
-    assert mock_hass.config_entries.async_update_entry.call_count == 2
-    _, kwargs = mock_hass.config_entries.async_update_entry.call_args_list[0]
-    assert kwargs["data"][CONF_PLACE] == "Ain El Turk"
-    assert kwargs["data"][CONF_COUNTRY] == "Algeria"
-    assert kwargs["data"][CONF_PATH] == "/africa/algeria/ain-el-turk/"
-    assert kwargs["unique_id"] == "/africa/algeria/ain-el-turk/"
-    assert kwargs["version"] == 2
-    assert mock_hass.config_entries.async_update_entry.call_args_list[1].kwargs == {
-        "version": 4
-    }
-
-
-async def test_async_migrate_entry_fails_when_place_id_cannot_be_mapped(
-    mock_hass,
-) -> None:
-    """Migration should fail cleanly if a legacy ID no longer resolves."""
-    entry = SimpleNamespace(
-        version=1, entry_id="entry-2", data={CONF_PLACE_ID: "missing"}
     )
+    api = SeaTemperatureAPI(hass)
 
-    with patch.object(
-        SeaTemperatureAPI, "get_location_by_place_id", AsyncMock(return_value=None)
-    ):
-        migrated = await async_migrate_entry(mock_hass, entry)
+    average = (await api.get_temperatures(54.875, 8.375))["sst"]["average"]
 
-    assert migrated is False
-    mock_hass.config_entries.async_update_entry.assert_not_called()
+    assert average == {"min": 2.0, "max": 8.0, "avg": pytest.approx(5.0)}
+
+    # The averages belong to a day, so a refresh on the same day reuses them.
+    await api.get_temperatures(54.875, 8.375)
+    assert len(_urls(aioclient_mock, HISTORY)) == 2
+    assert len(_urls(aioclient_mock, RECENT)) == 2
 
 
-async def test_config_flow_reshows_the_form_when_the_site_is_unreachable(
-    mock_hass,
+async def test_averages_of_a_leap_day(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    """An unreachable site must show a translated error, not an abort."""
-    flow = SeaTemperatureConfigFlow()
-    flow.hass = mock_hass
+    aioclient_mock.get(RECENT, json=_table((date(2028, 2, 29), 54.875, 8.375, 3.0)))
+    aioclient_mock.get(HISTORY, json=_table())
 
-    with patch.object(
-        SeaTemperatureAPI, "get_map_locations", AsyncMock(return_value=None)
-    ):
-        result = await flow.async_step_user(None)
+    await SeaTemperatureAPI(hass).get_temperatures(54.875, 8.375)
 
-    assert result["type"] == "form"
-    assert result["step_id"] == "user"
-    assert result["errors"] == {"base": "cannot_connect"}
+    # Years without an answer are skipped one by one instead of asked forever.
+    urls = _urls(aioclient_mock, HISTORY)
+    assert len(urls) == 10
+    assert "2018-02-28" in urls[0]
 
 
-async def test_config_flow_retries_after_a_failed_fetch(mock_hass) -> None:
-    """Submitting the error form should fetch again instead of raising."""
-    flow = SeaTemperatureConfigFlow()
-    flow.hass = mock_hass
-
-    locations_cache = {
-        "sea-1": {
-            "name": "Copenhagen",
-            "country": "Denmark",
-            "area": "",
-            "path": "/europe/denmark/copenhagen/",
-        }
-    }
-
-    with patch.object(
-        SeaTemperatureAPI,
-        "get_map_locations",
-        AsyncMock(side_effect=[None, locations_cache]),
-    ):
-        await flow.async_step_user(None)
-        # The retry form has no continent field, so it submits an empty mapping.
-        result = await flow.async_step_user({})
-
-    assert result["type"] == "form"
-    assert result["step_id"] == "user"
-    assert not result.get("errors")
-    assert flow._continents == ["Europe"]
-
-
-# The nine first path segments /api/map-locations.json actually publishes.
-PUBLISHED_CONTINENT_SLUGS = {
-    "africa",
-    "antarctica",
-    "asia",
-    "australia-and-oceania",
-    "central-america-and-the-caribbean",
-    "europe",
-    "middle-east",
-    "north-america",
-    "south-america",
-}
-
-
-async def test_continent_map_matches_the_published_slugs() -> None:
-    """A stale slug adds a continent no location ever resolves to."""
-    assert set(CONTINENT_NAMES) == PUBLISHED_CONTINENT_SLUGS
-
-
-async def test_continent_names_read_as_names() -> None:
-    """Every published slug should map to one readable spelling."""
-    flow = SeaTemperatureConfigFlow()
-
-    names = {flow._get_continent_name(slug) for slug in PUBLISHED_CONTINENT_SLUGS}
-
-    assert names == {
-        "Africa",
-        "Antarctica",
-        "Asia",
-        "Australia and Oceania",
-        "Central America and the Caribbean",
-        "Europe",
-        "Middle East",
-        "North America",
-        "South America",
-    }
-
-
-async def test_unknown_continent_slug_keeps_joining_words_small() -> None:
-    """A slug the site adds later still has to read as a name."""
-    flow = SeaTemperatureConfigFlow()
-
-    assert (
-        flow._get_continent_name("islands-of-the-atlantic") == "Islands of the Atlantic"
-    )
-
-
-def _selector_for(schema, key: str) -> SelectSelector:
-    """Pull the selector a schema uses for one key."""
-    for marker, validator in schema.schema.items():
-        if str(marker) == key:
-            return validator
-    raise AssertionError(f"{key} is not in the schema")
-
-
-async def test_every_step_offers_a_searchable_dropdown(mock_hass) -> None:
-    """4,477 places in a plain list cannot be picked from without a search."""
-    flow = SeaTemperatureConfigFlow()
-    flow.hass = mock_hass
-
-    locations_cache = {
-        f"sea-{index}": {
-            "name": f"Place {index}",
-            "country": "United States",
-            "area": "",
-            "path": f"/north-america/united-states/place-{index}/",
-        }
-        for index in range(3)
-    }
-
-    with patch.object(
-        SeaTemperatureAPI, "get_map_locations", AsyncMock(return_value=locations_cache)
-    ):
-        user_result = await flow.async_step_user(None)
-        await flow.async_step_user({CONF_CONTINENT: "North America"})
-        country_result = await flow.async_step_country(None)
-        await flow.async_step_country({CONF_COUNTRY: "United States"})
-        place_result = await flow.async_step_place(None)
-
-    for result, key in (
-        (user_result, CONF_CONTINENT),
-        (country_result, CONF_COUNTRY),
-        (place_result, CONF_PLACE),
-    ):
-        selector = _selector_for(result["data_schema"], key)
-        assert isinstance(selector, SelectSelector), key
-        assert selector.config["mode"] == "dropdown", key
-
-
-async def test_get_temperatures_does_not_log_its_own_error(
-    mock_hass, caplog: pytest.LogCaptureFixture
+async def test_a_failing_average_does_not_cost_the_reading(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    """The coordinator logs a failed refresh, so the API layer must not."""
-    api = SeaTemperatureAPI(mock_hass)
+    aioclient_mock.get(RECENT, json=_month())
+    aioclient_mock.get(HISTORY, status=503)
 
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_session.return_value.get.side_effect = aiohttp.ClientError("boom")
+    data = await SeaTemperatureAPI(hass).get_temperatures(54.875, 8.375)
 
-        with caplog.at_level(logging.DEBUG), pytest.raises(
-            SeaTemperatureError
-        ) as excinfo:
-            await api.get_temperatures("/europe/denmark/copenhagen/")
-
-    assert "boom" in str(excinfo.value)
-    assert [
-        record for record in caplog.records if record.levelno >= logging.ERROR
-    ] == []
+    assert data["sst"]["today"] == 4.0
+    assert "average" not in data["sst"]
 
 
-async def test_get_temperatures_rejects_an_invalid_path(mock_hass) -> None:
-    """An unusable path is a failed refresh, not a silent None."""
-    api = SeaTemperatureAPI(mock_hass)
+async def test_a_login_page_is_a_failed_fetch(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A hotel network answers 200 with HTML."""
+    aioclient_mock.get(RECENT, text="<html>Please log in</html>")
 
     with pytest.raises(SeaTemperatureError):
-        await api.get_temperatures("https://example.com/evil/")
+        await SeaTemperatureAPI(hass).get_temperatures(54.875, 8.375)
 
 
-async def test_fetch_turns_an_api_error_into_update_failed() -> None:
-    """The coordinator has to see one UpdateFailed carrying the reason."""
-    entry = SimpleNamespace(
-        data={CONF_PATH: "/europe/denmark/copenhagen/", CONF_PLACE: "Copenhagen"},
-        options={},
-        async_on_unload=MagicMock(),
-    )
+async def test_the_nearest_cell_at_sea_is_used(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(RECENT, json=CELLS)
 
-    with patch(
-        "custom_components.seatemperatures.coordinator.SeaTemperatureAPI"
-    ) as api:
-        api.return_value.get_temperatures = AsyncMock(
-            side_effect=SeaTemperatureError("upstream is down")
-        )
-        coordinator = SeaTemperatureCoordinator(
-            MagicMock(), entry, "/europe/denmark/copenhagen/"
-        )
-
-    with pytest.raises(UpdateFailed, match="upstream is down"):
-        await coordinator._async_update_data()
-
-
-@pytest.mark.parametrize("payload", [{}, {"sst": {}}, {"sst": {"yesterday": 17.0}}])
-async def test_fetch_without_a_current_reading_is_update_failed(payload) -> None:
-    """A page that parsed to nothing must fail the refresh, not leave unknown."""
-    entry = SimpleNamespace(
-        data={CONF_PATH: "/europe/denmark/copenhagen/", CONF_PLACE: "Copenhagen"},
-        options={},
-        async_on_unload=MagicMock(),
-    )
-
-    with patch(
-        "custom_components.seatemperatures.coordinator.SeaTemperatureAPI"
-    ) as api:
-        api.return_value.get_temperatures = AsyncMock(return_value=payload)
-        coordinator = SeaTemperatureCoordinator(
-            MagicMock(), entry, "/europe/denmark/copenhagen/"
-        )
-
-    with pytest.raises(UpdateFailed, match="Copenhagen"):
-        await coordinator._async_update_data()
-
-
-async def test_fetch_keeps_a_reading_of_exactly_zero_degrees() -> None:
-    """0.0 °C is a real reading, not a missing one."""
-    entry = SimpleNamespace(
-        data={CONF_PATH: "/europe/denmark/copenhagen/", CONF_PLACE: "Copenhagen"},
-        options={},
-        async_on_unload=MagicMock(),
-    )
-    payload = {"sst": {"today": 0.0, "yesterday": 0.2}}
-
-    with patch(
-        "custom_components.seatemperatures.coordinator.SeaTemperatureAPI"
-    ) as api:
-        api.return_value.get_temperatures = AsyncMock(return_value=payload)
-        coordinator = SeaTemperatureCoordinator(
-            MagicMock(), entry, "/europe/denmark/copenhagen/"
-        )
-
-    assert await coordinator._async_update_data() == payload
-
-
-async def test_every_request_carries_an_explicit_timeout(mock_hass) -> None:
-    """A host that accepts the connection but never answers must not hang a refresh."""
-    api = SeaTemperatureAPI(mock_hass)
-
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        get = mock_session.return_value.get
-        mock_response = AsyncMock()
-        mock_response.text.return_value = load_fixture("copenhagen.html")
-        mock_response.read.return_value = b'{"locations": []}'
-        mock_response.raise_for_status = MagicMock()
-        get.return_value.__aenter__.return_value = mock_response
-
-        await api.get_temperatures("/europe/denmark/copenhagen/")
-        await api.get_map_locations()
-
-    assert get.call_count == 2
-    for call in get.call_args_list:
-        assert call.kwargs["timeout"] is REQUEST_TIMEOUT
-
-    assert REQUEST_TIMEOUT.total is not None
-    assert REQUEST_TIMEOUT.total > 0
-
-
-async def test_map_locations_are_cached_within_the_ttl(mock_hass) -> None:
-    """Repeated lookups inside the TTL must not refetch 19k rows."""
-    api = SeaTemperatureAPI(mock_hass)
-    payload = {
-        "locations": [
-            ["sea-1", "Acharavi", "Greece", "Corfu", "/europe/greece/acharavi/"]
-        ]
-    }
-
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_response = AsyncMock()
-        mock_response.read.return_value = json.dumps(payload).encode()
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
-
-        first = await api.get_map_locations()
-        second = await api.get_map_locations()
-
-        assert mock_session.return_value.get.call_count == 1
-
-    assert first == second
-    assert "sea-1" in first
-
-
-async def test_map_locations_are_parsed_outside_the_event_loop(mock_hass) -> None:
-    """2 MB of JSON and 19k path checks would stall Home Assistant meanwhile."""
-    raw = b'{"locations": []}'
-    mock_hass.async_add_executor_job.side_effect = None
-    mock_hass.async_add_executor_job.return_value = {"sea-1": {}}
-
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session, patch(
-        "custom_components.seatemperatures.api.parse_map_locations"
-    ) as parse:
-        mock_response = AsyncMock()
-        mock_response.read.return_value = raw
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
-
-        assert await SeaTemperatureAPI(mock_hass).get_map_locations() == {"sea-1": {}}
-
-        parse.assert_not_called()
-        (job,) = mock_hass.async_add_executor_job.call_args.args
-        job()
-        parse.assert_called_once_with({"locations": []})
-
-
-async def test_a_location_list_that_is_not_json_is_a_failed_fetch(mock_hass) -> None:
-    """A login page of a hotel network answers 200 with HTML."""
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_response = AsyncMock()
-        mock_response.read.return_value = b"<html>Please log in</html>"
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
-
-        assert await SeaTemperatureAPI(mock_hass).get_map_locations() is None
-
-
-async def test_map_locations_are_refetched_once_the_ttl_expires(mock_hass) -> None:
-    """A beach added upstream must appear without restarting Home Assistant."""
-    api = SeaTemperatureAPI(mock_hass)
-    first_payload = {
-        "locations": [
-            ["sea-1", "Acharavi", "Greece", "Corfu", "/europe/greece/acharavi/"]
-        ]
-    }
-    second_payload = {
-        "locations": [
-            ["sea-1", "Acharavi", "Greece", "Corfu", "/europe/greece/acharavi/"],
-            ["sea-2", "Sylt", "Germany", "", "/europe/germany/island-of-sylt/"],
-        ]
-    }
-
-    with patch(
-        "custom_components.seatemperatures.api.async_get_clientsession"
-    ) as mock_session:
-        mock_response = AsyncMock()
-        mock_response.read.side_effect = [
-            json.dumps(first_payload).encode(),
-            json.dumps(second_payload).encode(),
-        ]
-        mock_response.raise_for_status = MagicMock()
-        mock_session.return_value.get.return_value.__aenter__.return_value = (
-            mock_response
-        )
-
-        first = await api.get_map_locations()
-
-        # Fire the timer: it has to free the list itself, not only mark it as old.
-        mock_hass.loop.call_later.assert_called_once()
-        delay, drop, *args = mock_hass.loop.call_later.call_args.args
-        assert delay == MAP_LOCATIONS_TTL
-        drop(*args)
-        assert mock_hass.data == {DOMAIN: {}}
-
-        second = await api.get_map_locations()
-
-        assert mock_session.return_value.get.call_count == 2
-
-    assert "sea-2" not in first
-    assert "sea-2" in second
+    assert await SeaTemperatureAPI(hass).find_sea_cell(54.9, 8.6) == (54.875, 8.375)
 
 
 @pytest.mark.parametrize(
-    ("area", "country", "expected"),
-    [
-        ("Florida, United States", "United States", "Atlantic Beach (Florida, United States)"),
-        ("Florida", "United States", "Atlantic Beach (Florida, United States)"),
-        ("", "United States", "Atlantic Beach (United States)"),
-        (None, None, "Atlantic Beach"),
-    ],
+    ("longitude", "expected"),
+    [(179.95, "(178.95):(179.875)"), (-179.95, "(-179.875):(-178.95)")],
 )
-async def test_build_display_name(area, country, expected) -> None:
-    assert build_display_name("Atlantic Beach", area, country) == expected
+async def test_the_search_stays_on_the_map(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    longitude: float,
+    expected: str,
+) -> None:
+    """The server rejects a request beyond the outermost cells."""
+    aioclient_mock.get(RECENT, json=LAND)
+
+    assert await SeaTemperatureAPI(hass).find_sea_cell(89.5, longitude) is None
+
+    (url,) = _urls(aioclient_mock, RECENT)
+    assert "(88.5):(89.875)" in url
+    assert expected in url
+
+
+# --- config flow ---------------------------------------------------------
+
+
+SEARCH = re.compile(re.escape(SEARCH_URL))
+
+
+def _found(name: str, lat: str, lon: str, state: str = "Schleswig-Holstein") -> dict:
+    """One Nominatim result."""
+    return {
+        "name": name,
+        "lat": lat,
+        "lon": lon,
+        "address": {"state": state, "country": "Germany"},
+    }
+
+
+SYLT = _found("Sylt", "54.8873", "8.3589")
+
+
+async def _start(hass: HomeAssistant) -> str:
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    assert flow["type"] is FlowResultType.FORM
+    return flow["flow_id"]
+
+
+async def _add(hass: HomeAssistant, query: str) -> dict:
+    """Search and take the first result."""
+    flow_id = await _start(hass)
+    configure = hass.config_entries.flow.async_configure
+    result = await configure(flow_id, {"query": query})
+    assert result["step_id"] == "pick"
+    result = await configure(flow_id, {"query": query, "result": "0"})
+    await hass.async_block_till_done()
+    return result
+
+
+def _labels(result: dict) -> list[str]:
+    selector = result["data_schema"].schema["result"]
+    return [option["label"] for option in selector.config["options"]]
+
+
+async def test_adding_a_place(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    hass.config.language = "de"
+    aioclient_mock.get(SEARCH, json=[SYLT])
+    aioclient_mock.get(RECENT, json=CELLS)
+    aioclient_mock.get(HISTORY, json=_table())
+
+    result = await _add(hass, " Sylt & Amrum ")
+
+    (url,) = _urls(aioclient_mock, SEARCH)
+    assert "q=Sylt+%26+Amrum&" in url
+    assert "accept-language=de" in url
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Sylt (Schleswig-Holstein, Germany) Sea Temperature"
+    assert result["data"] == {
+        CONF_PLACE: "Sylt",
+        CONF_AREA: "Schleswig-Holstein",
+        CONF_COUNTRY: "Germany",
+        CONF_DISPLAY_NAME: "Sylt (Schleswig-Holstein, Germany)",
+        CONF_LATITUDE: 54.875,
+        CONF_LONGITUDE: 8.375,
+    }
+    state = hass.states.get("sensor.seatemperatures_sylt_today")
+    assert state is not None
+    assert state.attributes["country"] == "Germany"
+    # The search does not provide these, so they must not show up empty.
+    assert not {"continent", "path"} & set(state.attributes)
+
+    # The same place again is refused, a second beach in the same cell is not.
+    assert (await _add(hass, "Sylt"))["reason"] == "already_configured"
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(SEARCH, json=[_found("Westerland", "54.9", "8.3")])
+    aioclient_mock.get(RECENT, json=CELLS)
+    aioclient_mock.get(HISTORY, json=_table())
+    assert (await _add(hass, "Westerland"))["type"] is FlowResultType.CREATE_ENTRY
+    assert hass.states.get("sensor.seatemperatures_westerland_today") is not None
+
+
+async def test_results_can_be_told_apart(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(
+        SEARCH,
+        json=[
+            SYLT,
+            _found("Sylt", "54.90", "8.33"),  # the municipality: same place
+            _found("", "54.90", "8.33"),  # a house number has no name
+            _found("Neustadt", "54.10", "10.81"),
+            _found("Neustadt", "54.80", "9.10"),
+            {"name": "Nordsee", "lat": "55.0", "lon": "5.0"},
+        ],
+    )
+
+    result = await hass.config_entries.flow.async_configure(
+        await _start(hass), {"query": "x"}
+    )
+
+    assert _labels(result) == [
+        "Sylt (Schleswig-Holstein, Germany)",
+        "Neustadt (Schleswig-Holstein, Germany) [54.10, 10.81]",
+        "Neustadt (Schleswig-Holstein, Germany) [54.80, 9.10]",
+        "Nordsee",
+    ]
+
+
+async def test_errors_can_be_corrected_in_the_form(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    flow_id = await _start(hass)
+
+    async def submit(search: dict | None, recent: dict | None, **user_input) -> dict:
+        aioclient_mock.clear_requests()
+        if search:
+            aioclient_mock.get(SEARCH, **search)
+        if recent:
+            aioclient_mock.get(RECENT, **recent)
+            aioclient_mock.get(HISTORY, json=_table())
+        return await hass.config_entries.flow.async_configure(flow_id, user_input)
+
+    # Nothing to search for, so nothing is sent.
+    result = await submit(None, None, query="  ")
+    assert result["errors"] == {"query": "not_found"}
+    result = await submit({"status": 503}, None, query="Slyt")
+    assert result["errors"] == {"base": "search_failed"}
+    result = await submit({"text": "<html>log in</html>"}, None, query="Slyt")
+    assert result["errors"] == {"base": "search_failed"}
+    result = await submit({"json": []}, None, query="Slyt")
+    assert result["errors"] == {"query": "not_found"}
+
+    munich = _found("Munich", "48.1", "11.6", "Bavaria")
+    result = await submit({"json": [munich]}, None, query="Munich")
+    assert result["step_id"] == "pick"
+    result = await submit(None, {"status": 503}, query="Munich", result="0")
+    assert result["errors"] == {"base": "cannot_connect"}
+    result = await submit(None, {"json": LAND}, query="Munich", result="0")
+    assert result["errors"] == {"result": "no_sea"}
+
+    # Changed text searches again instead of adding the preselected result.
+    result = await submit({"json": [SYLT]}, None, query="Sylt", result="0")
+    assert result["step_id"] == "pick"
+    assert _labels(result) == ["Sylt (Schleswig-Holstein, Germany)"]
+    result = await submit(None, {"json": CELLS}, query="Sylt", result="0")
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+
+# --- entries of the former data source -----------------------------------
+
+
+async def _setup_legacy(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        unique_id=PATH,
+        data={CONF_PLACE: "Island of Sylt", CONF_PATH: PATH, CONF_COUNTRY: "Germany"},
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_an_older_entry_is_moved_to_its_grid_cell_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(LEGACY_BASE_URL + PATH, text=LEGACY_PAGE)
+    aioclient_mock.get(re.compile(r"sst%5Blast%5D"), json=CELLS)
+    aioclient_mock.get(re.compile(r"sst%5Blast-29:last%5D"), json=_month())
+    aioclient_mock.get(HISTORY, json=_table())
+
+    entry = await _setup_legacy(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.data == {
+        CONF_PLACE: "Island of Sylt",
+        CONF_PATH: PATH,
+        CONF_COUNTRY: "Germany",
+        CONF_LATITUDE: 54.875,
+        CONF_LONGITUDE: 8.375,
+    }
+    state = hass.states.get("sensor.seatemperatures_island_of_sylt_today")
+    assert state.state == "4.0"
+    assert state.attributes["country"] == "Germany"
+
+    await entry.runtime_data.async_refresh()
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert len(_urls(aioclient_mock, re.compile(LEGACY_BASE_URL))) == 1
+
+
+async def test_an_older_entry_waits_while_the_former_site_is_down(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(LEGACY_BASE_URL + PATH, status=503)
+
+    entry = await _setup_legacy(hass)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert CONF_LATITUDE not in entry.data
+
+
+@pytest.mark.parametrize("page", ["<html>All locations</html>", LEGACY_PAGE])
+async def test_an_older_entry_that_cannot_be_moved_says_so(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, page: str
+) -> None:
+    """Either the place is unknown there, or it is a lake NOAA has no value for."""
+    aioclient_mock.get(LEGACY_BASE_URL + PATH, text=page)
+    aioclient_mock.get(RECENT, json=LAND)
+
+    entry = await _setup_legacy(hass)
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert "Island of Sylt" in entry.reason

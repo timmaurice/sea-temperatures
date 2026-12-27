@@ -242,7 +242,7 @@ interface FlowStep {
   flow_id: string;
   step_id?: string;
   reason?: string;
-  data_schema?: { name: string; selector?: { select?: { options: (string | { value: string })[] } } }[];
+  errors?: Record<string, string>;
 }
 
 async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -260,41 +260,24 @@ async function api<T>(path: string, init: { method?: string; body?: unknown } = 
  *
  * Home Assistant only sets an integration up when it has an entry, and the
  * bundled card is registered as a Lovelace resource from that setup. The entry
- * is created through the real config flow. Its first step reads the location
- * list from seatemperatures.net, so this needs outbound network access.
+ * is created through the real config flow. It looks the
+ * place up at OpenStreetMap and NOAA, so this needs outbound network access.
  */
 export async function ensureConfigEntry(): Promise<void> {
   const entries = await api<{ domain: string }[]>('/api/config/config_entries/entry?domain=seatemperatures');
   if (entries.length > 0) return;
 
-  const optionFor = (step: FlowStep, field: string, preferred: string): string => {
-    const options = step.data_schema?.find((entry) => entry.name === field)?.selector?.select?.options ?? [];
-    const values = options.map((option) => (typeof option === 'string' ? option : option.value));
-    const choice = values.includes(preferred) ? preferred : values[0];
-    if (!choice) {
-      throw new Error(
-        `The config flow offered no ${field} options (step ${step.step_id}) - seatemperatures.net unreachable?`,
-      );
-    }
-    return choice;
-  };
-
   let step = await api<FlowStep>('/api/config/config_entries/flow', {
     body: { handler: 'seatemperatures', show_advanced_options: false },
   });
-  const wanted: Record<string, [string, string]> = {
-    user: ['continent', 'Europe'],
-    country: ['country', 'Germany'],
-    place: ['place', 'Lindau'],
-  };
-  for (let guard = 0; step.type === 'form' && guard < 5; guard++) {
-    const [field, preferred] = wanted[step.step_id ?? ''] ?? [];
-    if (!field) throw new Error(`Unexpected config flow step: ${step.step_id}`);
-    step = await api<FlowStep>(`/api/config/config_entries/flow/${step.flow_id}`, {
-      body: { [field]: optionFor(step, field, preferred) },
-    });
-  }
-  if (step.type !== 'create_entry') throw new Error(`Config flow ended with ${step.type} ${step.reason ?? ''}`);
+  step = await api<FlowStep>(`/api/config/config_entries/flow/${step.flow_id}`, {
+    body: { query: 'Copenhagen' },
+  });
+  step = await api<FlowStep>(`/api/config/config_entries/flow/${step.flow_id}`, {
+    body: { query: 'Copenhagen', result: '0' },
+  });
+  if (step.type !== 'create_entry')
+    throw new Error(`Config flow ended with ${step.type} ${step.reason ?? JSON.stringify(step.errors)}`);
 }
 
 /** Waits for the integration to have registered its Lovelace resource. */

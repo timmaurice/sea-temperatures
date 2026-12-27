@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import logging
-
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -16,17 +14,16 @@ from homeassistant.util import slugify
 
 from . import build_unique_id, entry_location_key
 from .const import (
-    BASE_URL,
     CONF_AREA,
+    CONF_CONTINENT,
+    CONF_COUNTRY,
     CONF_DISPLAY_NAME,
     CONF_PATH,
     CONF_PLACE,
     DOMAIN,
+    SOURCE_INFO_URL,
 )
 from .coordinator import SeaTemperatureConfigEntry, SeaTemperatureCoordinator
-from .parser import validate_location_path
-
-_LOGGER = logging.getLogger(__name__)
 
 # The coordinator does the one fetch per location; the sensor only reads its
 # data and has no update method or action of its own, so nothing to serialise.
@@ -129,29 +126,21 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         if "charts" in data:
             attrs["charts"] = data["charts"]
 
-        attrs["continent"] = self._entry.data.get("continent", "")
-        attrs["country"] = self._entry.data.get("country", "")
-        attrs["area"] = self._entry.data.get(CONF_AREA, "")
         attrs["place"] = self._place_name
-        attrs["path"] = self._entry.data.get(CONF_PATH, "")
+        # Which of these are known depends on how the entry was made.
+        for key in (CONF_CONTINENT, CONF_COUNTRY, CONF_AREA, CONF_PATH):
+            if key in self._entry.data:
+                attrs[key] = self._entry.data[key]
 
         return attrs
 
     @property
     def device_info(self):
         """Return device information."""
-        url = BASE_URL
-        location_path = self._entry.data.get(CONF_PATH)
-        if location_path:
-            try:
-                url = f"{BASE_URL}{validate_location_path(location_path)}"
-            except ValueError:
-                _LOGGER.debug("Invalid configuration URL path for %s", self._place_name)
-
         return {
             "identifiers": {(DOMAIN, self._location_key)},
             "name": self._entry.data.get(CONF_DISPLAY_NAME) or self._place_name,
             "manufacturer": "Sea Temperatures",
             "model": "Sea Temperature Monitor",
-            "configuration_url": url,
+            "configuration_url": SOURCE_INFO_URL,
         }

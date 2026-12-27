@@ -1,28 +1,29 @@
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
 )
+from homeassistant.util import slugify
 
-from .api import SeaTemperatureAPI
+from .api import Place, SeaTemperatureAPI, SeaTemperatureError
 from .const import (
     CONF_AREA,
-    CONF_CONTINENT,
     CONF_COUNTRY,
     CONF_DISPLAY_NAME,
-    CONF_PATH,
     CONF_PLACE,
     CONF_SCAN_INTERVAL_HOURS,
     DEFAULT_SCAN_INTERVAL_HOURS,
@@ -31,55 +32,8 @@ from .const import (
     MIN_SCAN_INTERVAL_HOURS,
 )
 
-_LOGGER = logging.getLogger(__name__)
-
-_CONTINENT_MINOR_WORDS = frozenset({"and", "of", "the"})
-
-
-def _searchable(options: list[str]) -> SelectSelector:
-    """Build a dropdown that filters as the user types.
-
-    vol.In renders a plain list, and the United States alone contributes 4,477
-    places to it - unusable without a search field. Filtering happens in the
-    frontend against the already fetched list, so it costs no extra request.
-    """
-    return SelectSelector(
-        SelectSelectorConfig(
-            options=options,
-            mode=SelectSelectorMode.DROPDOWN,
-            sort=True,
-            custom_value=False,
-        )
-    )
-
-
-# The first path segment of every location, as published by
-# /api/map-locations.json. Slugs missing here fall back to a title-cased name,
-# so a stale entry is worse than none: it produces a second spelling of a
-# continent that no location actually resolves to.
-CONTINENT_NAMES = {
-    "africa": "Africa",
-    "antarctica": "Antarctica",
-    "asia": "Asia",
-    "australia-and-oceania": "Australia and Oceania",
-    "central-america-and-the-caribbean": "Central America and the Caribbean",
-    "europe": "Europe",
-    "middle-east": "Middle East",
-    "north-america": "North America",
-    "south-america": "South America",
-}
-
-
-def build_display_name(name: str, area: str | None, country: str | None) -> str:
-    """Qualify a place name with area and country: "Name (Florida, United States)".
-
-    The area usually already ends in the country; it is only appended when missing.
-    """
-    parts = [part for part in (area, country) if part]
-    qualifier = ", ".join(parts)
-    if area and country and country in area:
-        qualifier = area
-    return f"{name} ({qualifier})" if qualifier else name
+CONF_QUERY = "query"
+CONF_RESULT = "result"
 
 
 class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -97,165 +51,100 @@ class SeaTemperatureConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         """Initialize the config flow."""
-        self._locations_data: dict[str, dict[str, str]] | None = None
-        self._continents: list[str] = []
-        self._countries: list[str] = []
-        self._places: dict[str, dict[str, str]] = {}
-        self._data: dict[str, Any] = {}
+        self._query = ""
+        self._places: list[Place] = []
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle the initial step (fetch map locations and select continent)."""
+        """Search for a place by name."""
         errors: dict[str, str] = {}
 
-        if self._locations_data is None:
-            api = SeaTemperatureAPI(self.hass)
-            locations = await api.get_map_locations()
-            if not locations:
-                # Re-show the form rather than aborting: "cannot_connect" only
-                # exists under config.error in the translations, and an upstream
-                # hiccup should be retryable without restarting the whole flow.
-                errors["base"] = "cannot_connect"
+        if user_input is not None:
+            self._query = user_input[CONF_QUERY].strip()
+            try:
+                self._places = (
+                    await SeaTemperatureAPI(self.hass).search_places(self._query)
+                    if self._query
+                    else []
+                )
+            except SeaTemperatureError:
+                errors["base"] = "search_failed"
             else:
-                self._locations_data = locations
-
-                # Extract unique continents from path segments
-                continents_set = set()
-                for loc in self._locations_data.values():
-                    path = loc.get("path", "")
-                    parts = [p for p in path.split("/") if p]
-                    if parts:
-                        continents_set.add(self._get_continent_name(parts[0]))
-                self._continents = sorted(continents_set)
-
-        # The retry form carries no continent field, so its submission has to fall
-        # through to another fetch instead of being read as a selection.
-        if user_input is not None and CONF_CONTINENT in user_input:
-            self._data[CONF_CONTINENT] = user_input[CONF_CONTINENT]
-            return await self.async_step_country()
-
-        if errors:
-            # An empty schema still renders a submit button, which is the retry.
-            return self.async_show_form(
-                step_id="user", data_schema=vol.Schema({}), errors=errors
-            )
-
-        data_schema = vol.Schema(
-            {
-                vol.Required(CONF_CONTINENT): _searchable(self._continents),
-            }
-        )
+                if self._places:
+                    return await self.async_step_pick()
+                errors[CONF_QUERY] = "not_found"
 
         return self.async_show_form(
             step_id="user",
-            data_schema=data_schema,
+            data_schema=vol.Schema(
+                {vol.Required(CONF_QUERY, default=self._query): TextSelector()}
+            ),
+            errors=errors,
         )
 
-    async def async_step_country(
+    async def async_step_pick(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle the country selection step."""
-        selected_continent = self._data[CONF_CONTINENT]
-
-        # Extract countries for the selected continent
-        countries_set = set()
-        for loc in self._locations_data.values():
-            path = loc.get("path", "")
-            parts = [p for p in path.split("/") if p]
-            if (
-                parts
-                and self._get_continent_name(parts[0]) == selected_continent
-                and loc.get("country")
-            ):
-                countries_set.add(loc["country"])
-        self._countries = sorted(countries_set)
+        """Pick one of the places found, or search again."""
+        errors: dict[str, str] = {}
 
         if user_input is not None:
-            self._data[CONF_COUNTRY] = user_input[CONF_COUNTRY]
-            return await self.async_step_place()
+            if user_input[CONF_QUERY].strip() != self._query:
+                return await self.async_step_user(user_input)
 
-        data_schema = vol.Schema(
-            {
-                vol.Required(CONF_COUNTRY): _searchable(self._countries),
-            }
-        )
+            place = self._places[int(user_input[CONF_RESULT])]
+            try:
+                cell = await SeaTemperatureAPI(self.hass).find_sea_cell(
+                    place.latitude, place.longitude
+                )
+            except SeaTemperatureError:
+                errors["base"] = "cannot_connect"
+            else:
+                if cell is not None:
+                    # With the name in it, two beaches in one cell can both be added.
+                    await self.async_set_unique_id(
+                        f"{cell[0]}_{cell[1]}_{slugify(place.name)}"
+                    )
+                    self._abort_if_unique_id_configured()
 
-        return self.async_show_form(
-            step_id="country",
-            data_schema=data_schema,
-        )
+                    return self.async_create_entry(
+                        title=f"{place.display_name} Sea Temperature",
+                        data={
+                            CONF_COUNTRY: place.country,
+                            CONF_AREA: place.area,
+                            CONF_PLACE: place.name,
+                            CONF_DISPLAY_NAME: place.display_name,
+                            CONF_LATITUDE: cell[0],
+                            CONF_LONGITUDE: cell[1],
+                        },
+                    )
+                errors[CONF_RESULT] = "no_sea"
 
-    async def async_step_place(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the place selection step."""
-        selected_continent = self._data[CONF_CONTINENT]
-        selected_country = self._data[CONF_COUNTRY]
-
-        # Extract places for selected country and continent
-        self._places = {}
-        for loc in self._locations_data.values():
-            path = loc.get("path", "")
-            parts = [p for p in path.split("/") if p]
-            if (
-                parts
-                and self._get_continent_name(parts[0]) == selected_continent
-                and loc.get("country") == selected_country
-            ):
-                place_name = loc["name"]
-                if loc.get("area"):
-                    place_name = f"{place_name} ({loc['area']})"
-                if place_name in self._places:
-                    place_name = f"{place_name} [{loc['path']}]"
-                self._places[place_name] = loc
-
-        if user_input is not None:
-            selected_label = user_input[CONF_PLACE]
-            location = self._places[selected_label]
-            display_name = build_display_name(
-                location["name"], location.get("area"), selected_country
+        names = [place.display_name for place in self._places]
+        options = [
+            SelectOptionDict(
+                value=str(index),
+                # Same name in the same area: only the position tells them apart.
+                label=f"{name} [{place.latitude:.2f}, {place.longitude:.2f}]"
+                if names.count(name) > 1
+                else name,
             )
-            await self.async_set_unique_id(location["path"])
-            self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(
-                title=f"{display_name} Sea Temperature",
-                data={
-                    CONF_CONTINENT: selected_continent,
-                    CONF_COUNTRY: selected_country,
-                    CONF_AREA: location.get("area", ""),
-                    CONF_PLACE: location["name"],
-                    CONF_DISPLAY_NAME: display_name,
-                    CONF_PATH: location["path"],
-                },
-            )
-
-        data_schema = vol.Schema(
-            {
-                vol.Required(CONF_PLACE): _searchable(
-                    sorted(self._places.keys()) if self._places else []
-                ),
-            }
-        )
-
+            for index, (name, place) in enumerate(zip(names, self._places, strict=True))
+        ]
         return self.async_show_form(
-            step_id="place",
-            data_schema=data_schema,
-            last_step=True,
-        )
-
-    def _get_continent_name(self, slug: str) -> str:
-        """Map continent slug to friendly name."""
-        if slug in CONTINENT_NAMES:
-            return CONTINENT_NAMES[slug]
-
-        # A slug the site adds later still has to read as a name rather than as
-        # "Central America And The Caribbean", so keep the joining words small.
-        words = slug.split("-")
-        return " ".join(
-            word if index and word in _CONTINENT_MINOR_WORDS else word.title()
-            for index, word in enumerate(words)
+            step_id="pick",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_RESULT, default="0"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options, mode=SelectSelectorMode.LIST
+                        )
+                    ),
+                    vol.Required(CONF_QUERY, default=self._query): TextSelector(),
+                }
+            ),
+            errors=errors,
         )
 
 
@@ -263,10 +152,9 @@ class SeaTemperatureOptionsFlow(config_entries.OptionsFlowWithReload):
     """Let an existing entry be re-tuned without being deleted.
 
     Only the poll interval is offered. Repointing an entry at a different beach
-    is deliberately *not* an option: the entry's unique_id is the location path,
-    and keeping the entity while swapping the place would splice two locations'
-    readings into one long-term statistic - the history this flow exists to
-    protect. A different place is a different entry.
+    is deliberately *not* an option: keeping the entity while swapping the place
+    would splice two locations' readings into one long-term statistic - the
+    history this flow exists to protect. A different place is a different entry.
 
     The coordinator reads the interval once, at setup, so the entry has to be
     reloaded after a save; the base class does that.

@@ -7,7 +7,9 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import SITE_ERROR_RETRY_AFTER, SeaTemperatureAPI, SeaTemperatureError
@@ -26,8 +28,6 @@ from .const import (
 _LOGGER = logging.getLogger(__package__)
 
 # The coordinator is the only per-entry state, so it lives on the entry itself.
-# hass.data[DOMAIN] keeps what is shared across entries: the map-locations
-# cache in api.py, which the config flow reads before any entry exists.
 type SeaTemperatureConfigEntry = ConfigEntry[SeaTemperatureCoordinator]
 
 
@@ -64,7 +64,6 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         module.
         """
         self._place_name = entry.data.get(CONF_PLACE, "Unknown")
-        self._location_path = entry.data.get(CONF_PATH)
         self._api = SeaTemperatureAPI(hass)
 
         super().__init__(
@@ -74,6 +73,31 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=f"seatemperatures_{location_key}",
             update_interval=async_scan_interval(entry),
         )
+
+    async def _async_get_cell(self) -> tuple[float, float]:
+        """Return the grid cell to read, looking it up once for an older entry.
+
+        Entries made before NOAA became the source only know a location path. This
+        is not done in async_migrate_entry, because a migration that fails while
+        the network is down is not retried.
+        """
+        data = self.config_entry.data
+        if CONF_LATITUDE in data and CONF_LONGITUDE in data:
+            return data[CONF_LATITUDE], data[CONF_LONGITUDE]
+
+        coordinates = await self._api.get_legacy_coordinates(data.get(CONF_PATH, ""))
+        cell = await self._api.find_sea_cell(*coordinates) if coordinates else None
+        if cell is None:
+            raise ConfigEntryError(
+                f"No sea temperature is available for {self._place_name} any more. "
+                "Remove the entry and add the place again."
+            )
+
+        self.hass.config_entries.async_update_entry(
+            self.config_entry,
+            data={**data, CONF_LATITUDE: cell[0], CONF_LONGITUDE: cell[1]},
+        )
+        return cell
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch one refresh, turning an API failure into a single logged one.
@@ -85,20 +109,14 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # and the interval is never shorter: pass it on for the setup only.
         in_setup = self.data is None
 
-        if not self._location_path:
-            raise UpdateFailed(
-                "No location path configured. Remove and re-add the integration."
-            )
-
         try:
-            data = await self._api.get_temperatures(self._location_path)
+            latitude, longitude = await self._async_get_cell()
+            data = await self._api.get_temperatures(latitude, longitude)
         except SeaTemperatureError as err:
             raise UpdateFailed(
                 str(err), retry_after=err.retry_after if in_setup else None
             ) from err
 
-        # The parser always returns {"sst": {}}, which is truthy, so an empty
-        # parse (page layout changed) has to be detected on the reading itself.
         # 0.0 °C is a valid reading, so test for None, not falsiness.
         if not data or data.get("sst", {}).get("today") is None:
             raise UpdateFailed(

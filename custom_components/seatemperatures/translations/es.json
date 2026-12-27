@@ -2,23 +2,26 @@
   "config": {
     "step": {
       "user": {
-        "title": "Seleccionar Continente",
-        "description": "Por favor, seleccione el continente de la zona que desea monitorizar.",
-        "data": { "continent": "Continente" }
+        "title": "Buscar un lugar",
+        "description": "Introduzca una playa, una localidad o una isla, por ejemplo \"Corfú, Grecia\". El texto de búsqueda se envía a OpenStreetMap.",
+        "data": {
+          "query": "Búsqueda"
+        }
       },
-      "country": {
-        "title": "Seleccionar País",
-        "description": "Por favor, seleccione el país donde se encuentra la zona.",
-        "data": { "country": "País" }
-      },
-      "place": {
-        "title": "Seleccionar Lugar",
-        "description": "Por favor, seleccione el lugar que desea monitorizar.",
-        "data": { "place": "Lugar" }
+      "pick": {
+        "title": "Elegir un lugar",
+        "description": "Se usa la temperatura del mar más cercana en un radio de unos 100 km. La mayoría de los lagos y ríos no están cubiertos. ¿No es el lugar correcto? Cambie el texto de búsqueda y envíelo de nuevo. Resultados © colaboradores de OpenStreetMap.",
+        "data": {
+          "result": "Lugar",
+          "query": "Búsqueda"
+        }
       }
     },
     "error": {
-      "cannot_connect": "No se pudo conectar a seatemperatures.net. Por favor, compruebe su conexión a internet.",
+      "search_failed": "La búsqueda de lugares no ha respondido. Por favor, inténtelo de nuevo más tarde.",
+      "not_found": "No se ha encontrado ningún lugar. Compruebe la ortografía o pruebe con una localidad cercana.",
+      "cannot_connect": "No se pudo conectar a NOAA. Por favor, inténtelo de nuevo más tarde.",
+      "no_sea": "No hay temperatura del mar cerca de este lugar. Elija un lugar más próximo al mar.",
       "unknown": "Error inesperado."
     },
     "abort": {
@@ -29,7 +32,7 @@
     "step": {
       "init": {
         "title": "Intervalo de actualización",
-        "description": "Con qué frecuencia se consulta la temperatura del mar. Dos horas son suficientes: el sitio publica una lectura al día.",
+        "description": "Con qué frecuencia se consulta la temperatura del mar. Dos horas son suficientes: NOAA publica una lectura al día.",
         "data": {
           "scan_interval_hours": "Intervalo de actualización (horas)"
         }

@@ -2,29 +2,26 @@
   "config": {
     "step": {
       "user": {
-        "title": "Kontinent auswählen",
-        "description": "Bitte wählen Sie den Kontinent für das Gebiet aus, das Sie überwachen möchten.",
+        "title": "Ort suchen",
+        "description": "Geben Sie einen Strand, einen Ort oder eine Insel ein, zum Beispiel \"Korfu, Griechenland\". Der Suchtext wird an OpenStreetMap gesendet.",
         "data": {
-          "continent": "Kontinent"
+          "query": "Suche"
         }
       },
-      "country": {
-        "title": "Land auswählen",
-        "description": "Bitte wählen Sie das Land aus, in dem sich das Gebiet befindet.",
-        "data": {
-          "country": "Land"
-        }
-      },
-      "place": {
+      "pick": {
         "title": "Ort auswählen",
-        "description": "Bitte wählen Sie den Ort aus, den Sie überwachen möchten.",
+        "description": "Verwendet wird die nächstgelegene Meerestemperatur im Umkreis von etwa 100 km. Seen und Flüsse sind meist nicht abgedeckt. Nicht der richtige Ort? Ändern Sie den Suchtext und senden Sie erneut ab. Suchergebnisse © OpenStreetMap-Mitwirkende.",
         "data": {
-          "place": "Ort"
+          "result": "Ort",
+          "query": "Suche"
         }
       }
     },
     "error": {
-      "cannot_connect": "Verbindung zu seatemperatures.net fehlgeschlagen. Bitte überprüfen Sie Ihre Internetverbindung.",
+      "search_failed": "Die Ortssuche hat nicht geantwortet. Bitte versuchen Sie es später erneut.",
+      "not_found": "Kein Ort gefunden. Prüfen Sie die Schreibweise oder versuchen Sie es mit einem Ort in der Nähe.",
+      "cannot_connect": "Verbindung zu NOAA fehlgeschlagen. Bitte versuchen Sie es später erneut.",
+      "no_sea": "In der Nähe dieses Ortes gibt es keine Meerestemperatur. Wählen Sie einen Ort näher am Meer.",
       "unknown": "Unerwarteter Fehler."
     },
     "abort": {
@@ -35,7 +32,7 @@
     "step": {
       "init": {
         "title": "Aktualisierungsintervall",
-        "description": "Wie oft die Wassertemperatur abgerufen wird. Zwei Stunden genügen - die Seite veröffentlicht einen Messwert pro Tag.",
+        "description": "Wie oft die Wassertemperatur abgerufen wird. Zwei Stunden genügen - NOAA veröffentlicht einen Messwert pro Tag.",
         "data": {
           "scan_interval_hours": "Aktualisierungsintervall (Stunden)"
         }

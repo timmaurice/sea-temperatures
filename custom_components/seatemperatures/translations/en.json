@@ -2,29 +2,26 @@
   "config": {
     "step": {
       "user": {
-        "title": "Select Continent",
-        "description": "Please select the continent for the area you want to monitor.",
+        "title": "Find a place",
+        "description": "Enter a beach, town or island, for example \"Corfu, Greece\". The search text is sent to OpenStreetMap.",
         "data": {
-          "continent": "Continent"
+          "query": "Search"
         }
       },
-      "country": {
-        "title": "Select Country",
-        "description": "Please select the country the area is located in.",
+      "pick": {
+        "title": "Choose a place",
+        "description": "The nearest sea temperature within about 100 km is used. Inland lakes and rivers are mostly not covered. Not the right place? Change the search text and submit again. Search results © OpenStreetMap contributors.",
         "data": {
-          "country": "Country"
-        }
-      },
-      "place": {
-        "title": "Select Place",
-        "description": "Please select the place you want to monitor.",
-        "data": {
-          "place": "Place"
+          "result": "Place",
+          "query": "Search"
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to seatemperatures.net. Please check your internet connection.",
+      "search_failed": "The place search did not answer. Please try again later.",
+      "not_found": "No place found. Check the spelling or try a nearby town.",
+      "cannot_connect": "Failed to connect to NOAA. Please try again later.",
+      "no_sea": "There is no sea temperature near this place. Choose a place closer to the sea.",
       "unknown": "Unexpected error."
     },
     "abort": {
@@ -35,7 +32,7 @@
     "step": {
       "init": {
         "title": "Update interval",
-        "description": "How often the sea temperature is fetched. Two hours is plenty - the site publishes one reading a day.",
+        "description": "How often the sea temperature is fetched. Two hours is plenty - NOAA publishes one reading a day.",
         "data": {
           "scan_interval_hours": "Update interval (hours)"
         }

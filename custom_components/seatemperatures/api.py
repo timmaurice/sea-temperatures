@@ -2,35 +2,52 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+import math
+import re
+from datetime import date, timedelta
+from typing import Any, NamedTuple
+from urllib.parse import urlencode
 
 import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
-    API_URL_MAP_LOCATIONS,
-    BASE_URL,
+    DATASET_HISTORY,
+    DATASET_RECENT,
     DEFAULT_USER_AGENT,
-    DOMAIN,
+    ERDDAP_URL,
+    LEGACY_BASE_URL,
     MIN_SCAN_INTERVAL_HOURS,
+    SEARCH_URL,
 )
-from .parser import parse_location_page, validate_location_path
+from .parser import validate_location_path
 
 _LOGGER = logging.getLogger(__name__)
-_MAP_LOCATIONS_CACHE = "map_locations_cache"
+
+_COORDINATES_RE = re.compile(
+    r'"latitude":\s*(-?\d+(?:\.\d+)?),\s*"longitude":\s*(-?\d+(?:\.\d+)?)'
+)
+
+# How far from the chosen point a sea reading may be, in degrees. The grid has no
+# value for cells on land, and harbours and fjords are often in one.
+SEARCH_RADIUS = 1.0
+# The outermost cell centres; the server rejects a request beyond them.
+MAX_LATITUDE = 89.875
+MAX_LONGITUDE = 179.875
+
+CHART_DAYS = 30
+AVERAGE_YEARS = 10
+# How many days a reading may be off the calendar day it stands for.
+AVERAGE_TOLERANCE_DAYS = 5
 
 # A host that accepts the connection but never answers would otherwise hold a
 # refresh for the aiohttp default (no total timeout at all), and the coordinator
 # would sit on that one request instead of failing and retrying two hours later.
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 
-# The parsed map-locations list is ~19k rows, too big to keep for a few clicks.
-# An hour still lets someone add several places from one download.
-MAP_LOCATIONS_TTL = 3600.0
-
-# How long a failed setup waits when the site itself answered with an error or a
-# page without a reading: asking again within minutes only adds to its load. An
+# How long a failed setup waits when the site itself answered with an error or
+# without a reading: asking again within minutes only adds to its load. An
 # hour is the shortest poll interval the options flow offers, so a failing setup
 # never asks more often than a working one may. Core reads it from 2026.11 on;
 # older cores ignore it and keep retrying every 10 minutes at most.
@@ -68,41 +85,37 @@ def _retry_after(err: Exception) -> float | None:
         return SITE_ERROR_RETRY_AFTER
 
 
-def parse_map_locations(data: Any) -> dict[str, dict[str, str]]:
-    """Parse map-locations payload into a place_id -> location mapping."""
-    if isinstance(data, dict):
-        raw_locations = data.get("locations", [])
-    else:
-        raw_locations = data
+class Reading(NamedTuple):
+    """One day's sea temperature in one grid cell."""
 
-    if not isinstance(raw_locations, list):
-        return {}
+    day: date
+    latitude: float
+    longitude: float
+    celsius: float
 
-    mapping: dict[str, dict[str, str]] = {}
-    for item in raw_locations:
-        if not isinstance(item, list) or len(item) < 5:
-            continue
 
-        place_id, name, country, area, path = item[:5]
-        if not isinstance(place_id, str) or not isinstance(name, str):
-            continue
-        if not isinstance(path, str):
-            continue
+class Place(NamedTuple):
+    """One result of the place search."""
 
-        try:
-            normalized_path = validate_location_path(path)
-        except ValueError:
-            _LOGGER.debug("Ignoring map location with invalid path: %s", path)
-            continue
+    name: str
+    area: str
+    country: str
+    latitude: float
+    longitude: float
 
-        mapping[place_id] = {
-            "name": name,
-            "country": country if isinstance(country, str) else "",
-            "area": area if isinstance(area, str) else "",
-            "path": normalized_path,
-        }
+    @property
+    def display_name(self) -> str:
+        """Return the name with area and country: "Corfu (Ionian Islands, Greece)"."""
+        qualifier = ", ".join(part for part in (self.area, self.country) if part)
+        return f"{self.name} ({qualifier})" if qualifier else self.name
 
-    return mapping
+
+def _years_before(day: date, years: int) -> date:
+    """Return the same calendar day in an earlier year."""
+    try:
+        return day.replace(year=day.year - years)
+    except ValueError:  # 29 February
+        return day.replace(year=day.year - years, day=28)
 
 
 class SeaTemperatureAPI:
@@ -112,79 +125,194 @@ class SeaTemperatureAPI:
         """Initialize the API."""
         self.hass = hass
         self._headers = {"User-Agent": DEFAULT_USER_AGENT}
+        self._averages: tuple[date, dict[str, float]] | None = None
 
-    async def get_location_by_place_id(self, place_id: str) -> dict[str, str] | None:
-        """Resolve a legacy place ID to a current path-based location."""
-        if not place_id:
-            return None
-
-        cache = await self.get_map_locations()
-        if cache is None:
-            return None
-
-        location = cache.get(place_id)
-        if location is None and not place_id.startswith("sea-"):
-            location = cache.get(f"sea-{place_id}")
-        return location
-
-    async def get_temperatures(self, location_path: str) -> dict[str, Any]:
-        """Fetch temperature data for a specific location path.
-
-        Raises SeaTemperatureError so the coordinator owns the one log line.
-        """
-        try:
-            normalized_path = validate_location_path(location_path)
-        except ValueError as err:
-            raise SeaTemperatureError(
-                f"Invalid SeaTemperatures path {location_path}: {err}"
-            ) from err
-
-        url = f"{BASE_URL}{normalized_path}"
+    async def _get(self, url: str) -> str:
+        """Fetch a URL. Raises SeaTemperatureError so the caller owns the log line."""
         session = async_get_clientsession(self.hass)
         try:
             async with session.get(
                 url, headers=self._headers, timeout=REQUEST_TIMEOUT
             ) as response:
                 response.raise_for_status()
-                html = await response.text()
+                return await response.text()
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SeaTemperatureError(
-                f"Error fetching temperature data for path {normalized_path}: {err}",
-                _retry_after(err),
+                f"Error fetching {url}: {err or type(err).__name__}", _retry_after(err)
             ) from err
 
-        return parse_location_page(html).as_legacy_payload()
-
-    async def get_map_locations(self) -> dict[str, dict[str, str]] | None:
-        """Fetch the map-locations payload, cached for MAP_LOCATIONS_TTL seconds.
-
-        The config flow and the legacy place_id migration both read this list,
-        and both run several times in a row. A timer drops it afterwards, which
-        frees the memory and lets a newly published location show up.
-        """
-        domain_data = self.hass.data.setdefault(DOMAIN, {})
-        cached = domain_data.get(_MAP_LOCATIONS_CACHE)
-        if cached is not None:
-            return cached
-
-        session = async_get_clientsession(self.hass)
+    async def _query(
+        self, dataset: str, days: str, latitude: str, longitude: str
+    ) -> list[Reading]:
+        """Return the readings of a grid section, leaving out cells without one."""
+        text = await self._get(
+            f"{ERDDAP_URL}/{dataset}.json?sst[{days}][0][{latitude}][{longitude}]"
+        )
         try:
-            async with session.get(
-                API_URL_MAP_LOCATIONS, headers=self._headers, timeout=REQUEST_TIMEOUT
-            ) as response:
-                response.raise_for_status()
-                raw = await response.read()
-            # 2 MB of JSON: parsing it in the event loop stalls Home Assistant.
-            mapping = await self.hass.async_add_executor_job(
-                lambda: parse_map_locations(json.loads(raw))
-            )
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            # Debug only: the config flow and the migration both report this.
-            _LOGGER.debug("Error fetching SeaTemperatures map locations: %s", err)
+            return [
+                Reading(date.fromisoformat(time[:10]), lat, lon, float(sst))
+                for time, _depth, lat, lon, sst in json.loads(text)["table"]["rows"]
+                if sst is not None
+            ]
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from NOAA: {err}", SITE_ERROR_RETRY_AFTER
+            ) from err
+
+    async def search_places(self, query: str) -> list[Place]:
+        """Search OpenStreetMap for a place by name."""
+        params = {
+            "q": query,
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "limit": 10,
+            # Leaves out shops and restaurants named after a beach.
+            "layer": "address,natural",
+            "accept-language": self.hass.config.language,
+        }
+        text = await self._get(f"{SEARCH_URL}?{urlencode(params)}")
+        places: list[Place] = []
+        try:
+            for item in json.loads(text):
+                address = item.get("address", {})
+                place = Place(
+                    item["name"],
+                    address.get("state") or address.get("county") or "",
+                    address.get("country") or "",
+                    float(item["lat"]),
+                    float(item["lon"]),
+                )
+                # A town is often listed twice, as a place and as a municipality.
+                if place.name and not any(
+                    place[:3] == other[:3]
+                    and abs(place.latitude - other.latitude) < 0.25
+                    and abs(place.longitude - other.longitude) < 0.25
+                    for other in places
+                ):
+                    places.append(place)
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from the place search: {err}"
+            ) from err
+        return places
+
+    async def get_legacy_coordinates(self, path: str) -> tuple[float, float] | None:
+        """Look up where a location of the former data source is."""
+        try:
+            normalized_path = validate_location_path(path)
+        except ValueError:
             return None
 
-        domain_data[_MAP_LOCATIONS_CACHE] = mapping
-        self.hass.loop.call_later(
-            MAP_LOCATIONS_TTL, domain_data.pop, _MAP_LOCATIONS_CACHE, None
+        # An unknown location is redirected to an overview without coordinates.
+        match = _COORDINATES_RE.search(
+            await self._get(LEGACY_BASE_URL + normalized_path)
         )
-        return mapping
+        return (float(match[1]), float(match[2])) if match else None
+
+    async def find_sea_cell(
+        self, latitude: float, longitude: float
+    ) -> tuple[float, float] | None:
+        """Return the centre of the nearest grid cell that has a sea temperature."""
+
+        def around(value: float, limit: float) -> str:
+            low = max(-limit, min(limit, value - SEARCH_RADIUS))
+            high = max(-limit, min(limit, value + SEARCH_RADIUS))
+            return f"({low}):({high})"
+
+        def distance(reading: Reading) -> float:
+            return math.hypot(
+                reading.latitude - latitude,
+                (reading.longitude - longitude) * math.cos(math.radians(latitude)),
+            )
+
+        # shortcut: does not look across the 180th meridian, matters only for a
+        # point whose own side has no sea within the radius.
+        readings = await self._query(
+            DATASET_RECENT,
+            "last",
+            around(latitude, MAX_LATITUDE),
+            around(longitude, MAX_LONGITUDE),
+        )
+        if not readings:
+            return None
+        nearest = min(readings, key=distance)
+        return nearest.latitude, nearest.longitude
+
+    async def get_temperatures(
+        self, latitude: float, longitude: float
+    ) -> dict[str, Any]:
+        """Fetch the readings of one grid cell."""
+        readings = await self._query(
+            DATASET_RECENT,
+            f"last-{CHART_DAYS - 1}:last",
+            f"({latitude})",
+            f"({longitude})",
+        )
+        if not readings:
+            return {}
+
+        by_day = {reading.day: reading.celsius for reading in readings}
+        latest = readings[-1].day
+        sst: dict[str, Any] = {"today": by_day[latest]}
+        for key, days in (("yesterday", 1), ("last_week", 7)):
+            value = by_day.get(latest - timedelta(days=days))
+            if value is not None:
+                sst[key] = value
+
+        if self._averages is None or self._averages[0] != latest:
+            try:
+                average = await self._get_averages(latest, latitude, longitude)
+            except SeaTemperatureError as err:
+                # The reading itself is fine; the next refresh asks again.
+                _LOGGER.debug("No 10-year average: %s", err)
+                self._averages = None
+            else:
+                self._averages = (latest, average)
+        if self._averages and self._averages[1]:
+            sst["average"] = self._averages[1]
+
+        return {
+            "date": latest.isoformat(),
+            "sst": sst,
+            "charts": {
+                "last_thirty": {
+                    "labels": [day.isoformat() for day in by_day],
+                    "series": list(by_day.values()),
+                }
+            },
+        }
+
+    async def _get_averages(
+        self, day: date, latitude: float, longitude: float
+    ) -> dict[str, float]:
+        """Return low, high and mean of this calendar day over the last 10 years.
+
+        Every 365th entry is read, as the whole series takes the server minutes.
+        The dataset has missing days, which shift all entries after them, so the
+        query starts over at the first year that came out too far off.
+        """
+        targets = [_years_before(day, years) for years in range(AVERAGE_YEARS, 0, -1)]
+        values: list[float] = []
+        while targets:
+            readings = await self._query(
+                DATASET_HISTORY,
+                f"({targets[0]}T12:00:00Z):365:({targets[-1]}T12:00:00Z)",
+                f"({latitude})",
+                f"({longitude})",
+            )
+            matched = 0
+            for target, reading in zip(targets, readings, strict=False):
+                if abs((reading.day - target).days) > AVERAGE_TOLERANCE_DAYS:
+                    break
+                values.append(reading.celsius)
+                matched += 1
+            # A year without a usable reading is skipped.
+            targets = targets[matched or 1 :]
+
+        if not values:
+            return {}
+        return {
+            "min": min(values),
+            "max": max(values),
+            "avg": sum(values) / len(values),
+        }
