@@ -86,6 +86,7 @@ async def _setup_over_an_old_registry_entry(
         )
         api.return_value.get_temperatures = AsyncMock(return_value=PAYLOAD)
         api.return_value.get_sea_state = AsyncMock(return_value={})
+        api.return_value.get_air = AsyncMock(return_value={})
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 

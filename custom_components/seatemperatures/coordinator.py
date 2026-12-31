@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -25,6 +26,8 @@ from .api import (
 from .const import (
     CONF_AREA,
     CONF_COUNTRY,
+    CONF_LAKE,
+    CONF_LAKE_NAMES,
     CONF_PATH,
     CONF_PLACE,
     CONF_SCAN_INTERVAL_HOURS,
@@ -70,6 +73,11 @@ def async_scan_interval(entry: ConfigEntry) -> timedelta:
     return timedelta(hours=hours)
 
 
+def noaa_store(hass: HomeAssistant, entry: ConfigEntry) -> Store[dict[str, Any] | None]:
+    """Return the file with NOAA's last readings for an entry."""
+    return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+
+
 class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Fetch the readings of one location, once per poll interval."""
 
@@ -89,7 +97,7 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         self._place_name = entry.data.get(CONF_PLACE, "Unknown")
         self._api = SeaTemperatureAPI(hass)
-        # Waves and current, by sensor; empty away from the sea.
+        # Air, waves and current, by sensor; a lake only has the air.
         self.sea_state: dict[str, dict[str, Any]] = {}
 
         super().__init__(
@@ -99,6 +107,12 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=f"seatemperatures_{location_key}",
             update_interval=async_scan_interval(entry),
         )
+
+    async def _async_setup(self) -> None:
+        """Load NOAA's last readings, in case it does not answer after a restart."""
+        self._api.noaa_days = await noaa_store(
+            self.hass, self.config_entry
+        ).async_load()
 
     async def _async_get_source(self) -> Mapping[str, Any]:
         """Return the entry data, looking the water up once for an older entry.
@@ -229,6 +243,7 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # retry_after also replaces the poll interval once the entry is set up,
         # and the interval is never shorter: pass it on for the setup only.
         in_setup = self.data is None
+        kept = self._api.noaa_days
 
         try:
             data = await self._api.get_temperatures(await self._async_get_source())
@@ -244,6 +259,11 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 retry_after=SITE_ERROR_RETRY_AFTER if in_setup else None,
             )
 
+        if self._api.noaa_days is not kept:
+            await noaa_store(self.hass, self.config_entry).async_save(
+                self._api.noaa_days
+            )
+
         if "average" not in data["sst"] and data["source"] in (None, SOURCE_ALPLAKES):
             # In the background: it waits for its turn, which would hold up the setup.
             self.config_entry.async_create_background_task(
@@ -251,21 +271,46 @@ class SeaTemperatureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._async_add_average(date.fromisoformat(data["date"])),
                 f"{self.name} average",
             )
-        if data["source"] in (None, SOURCE_OPEN_METEO_SEA):
-            # In the background as well: the temperature does not depend on it.
+        if CONF_LAKE in self.config_entry.data and (
+            CONF_LAKE_NAMES not in self.config_entry.data
+        ):
             self.config_entry.async_create_background_task(
-                self.hass, self._async_update_sea_state(), f"{self.name} sea state"
+                self.hass, self._async_add_lake_names(), f"{self.name} lake names"
             )
+        # In the background as well: the temperature does not depend on it.
+        self.config_entry.async_create_background_task(
+            self.hass, self._async_update_sea_state(), f"{self.name} sea state"
+        )
 
         return data
 
-    async def _async_update_sea_state(self) -> None:
-        """Fetch the waves and the current."""
+    async def _async_add_lake_names(self) -> None:
+        """Look up once what the lake is called."""
         try:
-            self.sea_state = await self._api.get_sea_state(self.config_entry.data)
+            names = await self._api.get_lake_names(self.config_entry.data[CONF_LAKE])
         except SeaTemperatureError as err:
-            _LOGGER.debug("No waves and current: %s", err)
-            self.sea_state = {}
+            # The next refresh tries again.
+            _LOGGER.debug("No name of the lake yet: %s", err)
+            return
+        self.hass.config_entries.async_update_entry(
+            self.config_entry, data={**self.config_entry.data, CONF_LAKE_NAMES: names}
+        )
+        self.async_update_listeners()
+
+    async def _async_update_sea_state(self) -> None:
+        """Fetch the air temperature and, at the sea, the waves and the current."""
+        data = self.config_entry.data
+        requests = [self._api.get_air]
+        # By the entry: the lake model may stand in for the temperature only.
+        if data.get(CONF_SOURCE) in (None, SOURCE_OPEN_METEO_SEA):
+            requests.append(self._api.get_sea_state)
+        state: dict[str, dict[str, Any]] = {}
+        for request in requests:
+            try:
+                state |= await request(data)
+            except SeaTemperatureError as err:
+                _LOGGER.debug("No air temperature, waves or current: %s", err)
+        self.sea_state = state
         self.async_update_listeners()
 
     async def _async_add_average(self, day: date) -> None:

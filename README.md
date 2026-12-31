@@ -73,7 +73,9 @@ about two days later; the `date` attribute tells which day it is for.
 NOAA's server cannot be reached from every network. If it does not answer, the
 sea temperature comes from [Open-Meteo](https://open-meteo.com) (CC BY 4.0)
 instead: calculated, for today, and without the 10-year average. It can differ by
-a few degrees near river mouths. The integration returns to NOAA by itself.
+a few degrees near river mouths. Where Open-Meteo has no temperature, as in parts
+of the Great Lakes, the last reading from NOAA stays; its `date` tells how old it
+is. The integration returns to NOAA by itself.
 
 Without a 10-year average, the card shows the low, high and average of the last
 30 days instead.
@@ -134,7 +136,7 @@ yourself:
 lovelace:
   mode: yaml
   resources:
-    - url: /seatemperatures_frontend/sea-temperatures-card.js?v=4.1.0
+    - url: /seatemperatures_frontend/sea-temperatures-card.js?v=4.2.0
       type: module
 ```
 
@@ -161,7 +163,7 @@ mode the query string is yours to bump.
 | `show_chart`        | boolean | `true`       | Show historical 30-day D3 chart.                                                                                                                            |
 | `show_country`      | boolean | `false`      | Append the country to the place name (e.g., Bondi Beach (Australia)).                                                                                       |
 | `show_bathing`      | boolean | `false`      | Show how the water feels for a swim, from dangerously cold to warm (limits at 15, 21 and 25 °C).                                                            |
-| `show_sea_state`    | boolean | `true`       | Show the waves and the current of a place by the sea, as they are now. The arrows point the way the water moves.                                            |
+| `show_sea_state`    | boolean | `true`       | Show the air temperature and, by the sea, the waves and the current, as they are now. The arrows point the way the water moves.                             |
 | `chart_smoothing`   | string  | `smooth`     | Algorithm for D3 chart drawing. Valid options: `smooth`, `linear`, `step`                                                                                   |
 
 **YAML Example:**
@@ -187,11 +189,11 @@ With `show_bathing: true`, the card rates how the water feels for a swim. The te
 
 ### Badge and Small Card
 
-For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, how the water feels and the change since yesterday. In narrow rows, the change since yesterday is left out first. With `trend: average` under `card`, they show the difference to the average instead. A tap opens the full card in a dialog.
+For a dashboard with little room: `custom:sea-temperatures-badge` shows one place in the badge row at the top of a view, `custom:sea-temperatures-tile-card` has one row per place. Both show the temperature in the colour of its bathing level, how the water feels and the change since yesterday. In narrow rows, the change since yesterday is left out first. A reading that is a week old or older has its date instead of the change. With `trend: average` under `card`, they show the difference to the average instead. A tap opens the full card in a dialog.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/badges-light.png" alt="Three badges, each with a temperature, a name and how the water feels" width="430"></picture>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-light.png" alt="The small card with one row for each of five places" width="330"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/small-card-light.png" alt="The small card with one row for each of five places" width="500"></picture>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/dialog-dark.png"><img src="https://raw.githubusercontent.com/timmaurice/sea-temperatures/main/docs/screenshots/dialog-light.png" alt="The full card in a dialog over the dimmed dashboard" width="500"></picture>
 
@@ -216,21 +218,24 @@ card:
 
 For each configured place, the following sensors will be created:
 
-| Sensor          | Description                                    | Attributes                                                                                                                                                    | Example Value |
-| :-------------- | :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------ |
-| **Temperature** | The latest sea temperature.                    | `yesterday`, `last_week`, `date`, `source`, `ice`, `average_min`, `average_max`, `average_avg`, `charts`, `place`, `country`, `area`, `latitude`, `longitude` | `21.5 °C`     |
-| **Wave height** | How high the waves are now. At the sea only.   | `direction` they come from in degrees, `period` in seconds, `time`                                                                                            | `1.2 m`       |
-| **Current**     | How fast the water is moving. At the sea only. | `direction` it flows to in degrees, `time`                                                                                                                    | `0.6 km/h`    |
+| Sensor              | Description                                    | Attributes                                                                                                                                                            | Example Value |
+| :------------------ | :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------ |
+| **Temperature**     | The latest sea temperature.                    | `yesterday`, `last_week`, `date`, `source`, `ice`, `average_min`, `average_max`, `average_avg`, `charts`, `place`, `country`, `area`, `lake`, `latitude`, `longitude` | `21.5 °C`     |
+| **Air temperature** | How warm the air is now.                       | `time`                                                                                                                                                                | `13.7 °C`     |
+| **Wave height**     | How high the waves are now. At the sea only.   | `direction` they come from in degrees, `period` in seconds, `time`                                                                                                    | `1.2 m`       |
+| **Current**         | How fast the water is moving. At the sea only. | `direction` it flows to in degrees, `time`                                                                                                                            | `0.6 km/h`    |
 
 `source` is where the temperature comes from: `NOAA`, `Alplakes` or `Open-Meteo`. It changes when Open-Meteo stands in for NOAA.
+
+`lake` is the name of the lake, for places with values from Alplakes. The card shows it beside the name of the place.
 
 `ice` is `true` when the source reports ice on the water: at least 15 % of the area at the sea, or any ice on a lake. It is missing where the source does not say.
 
 `latitude` and `longitude` are those of the reading, which can be some kilometres from the place. With them, your places show up on Home Assistant's map. To take one off the map, turn off **Visible** in the settings of its temperature sensor.
 
-Waves and current are calculated by [Open-Meteo](https://open-meteo.com) (CC BY 4.0) for areas of several kilometres. `time` is when they were like this; they are fetched together with the temperature. A place without a value there does not get the sensor. **Do not rely on them for your safety:** a beach can have higher waves and dangerous rip currents.
+Air temperature, waves and current are calculated by [Open-Meteo](https://open-meteo.com) (CC BY 4.0) for areas of several kilometres, at the point of the water reading. `time` is when they were like this; they are fetched together with the temperature. A place without a value there does not get the sensor. **Do not rely on waves and current for your safety:** a beach can have higher waves and dangerous rip currents.
 
-The temperature sensor is named after its device class in your Home Assistant language, so it shows up as "Island of Sylt Temperature" in English and "Island of Sylt Temperatur" in German. Its icon is Home Assistant's default for temperature sensors. The entity IDs (`sensor.seatemperatures_<place>_today`, `_waves` and `_current`) are the same in every language, and a rename or custom icon you set in the UI still takes precedence.
+The temperature sensor is named after its device class in your Home Assistant language, so it shows up as "Island of Sylt Temperature" in English and "Island of Sylt Temperatur" in German. Its icon is Home Assistant's default for temperature sensors. The entity IDs (`sensor.seatemperatures_<place>_today`, `_air`, `_waves` and `_current`) are the same in every language, and a rename or custom icon you set in the UI still takes precedence.
 
 `last_year` has been replaced by the 10-year averages (minimum, maximum and mean of this calendar day in the last 10 years: `average_min`, `average_max`, `average_avg`).
 

@@ -16,7 +16,7 @@
     "show_chart": "Afficher le graphique historique (30j)",
     "show_country": "Ajouter le pays au nom du lieu",
     "show_bathing": "Afficher l'échelle de baignade",
-    "show_sea_state": "Afficher les vagues et le courant",
+    "show_sea_state": "Afficher la température de l'air, les vagues et le courant",
     "chart_smoothing": "Lissage du graphique",
     "chart_smoothing_options": {
       "smooth": "Lisse",
@@ -44,6 +44,7 @@
     "chart_description": "Tendance sur 30 jours",
     "ice": "Glace",
     "ice_hint": "Glace sur l'eau",
+    "air": "Air",
     "waves": "Vagues",
     "waves_direction": {
       "n": "du nord",
@@ -79,7 +80,7 @@
     "entity_problem": {
       "not_found": "L'entité {entity} est introuvable.",
       "wrong_domain": "{entity} n'est pas un capteur.",
-      "not_numeric": "{entity} ne fournit pas de température.",
+      "not_numeric": "{entity} ne fournit pas de température de l'eau.",
       "unavailable": "{entity} est indisponible."
     }
   },

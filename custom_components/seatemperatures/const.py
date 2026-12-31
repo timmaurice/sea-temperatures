@@ -16,6 +16,8 @@ SOURCE_OPEN_METEO = "open_meteo"
 SOURCE_OPEN_METEO_SEA = "open_meteo_sea"
 # The Alplakes model of the lake.
 CONF_LAKE = "lake"
+# What the lake is called, by language ("EN", "DE", "FR", "IT").
+CONF_LAKE_NAMES = "lake_names"
 CONF_SCAN_INTERVAL_HOURS = "scan_interval_hours"
 
 # Sea temperatures move by tenths of a degree a day, so two hours is generous
@@ -38,6 +40,11 @@ NOAA_INFO_URL = "https://www.ncei.noaa.gov/products/optimum-interpolation-sst"
 ALPLAKES_OUTLINES_URL = (
     "https://alplakes-eawag.s3.eu-central-1.amazonaws.com"
     "/static/website/metadata/master/lakes.geojson"
+)
+# The names of the lakes.
+ALPLAKES_LAKES_URL = (
+    "https://alplakes-eawag.s3.eu-central-1.amazonaws.com"
+    "/static/website/metadata/master/list.json"
 )
 ALPLAKES_POINT_URL = "https://alplakes-api.eawag.ch/simulations/1d/point/simstrat"
 

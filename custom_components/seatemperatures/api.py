@@ -19,6 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    ALPLAKES_LAKES_URL,
     ALPLAKES_OUTLINES_URL,
     ALPLAKES_POINT_URL,
     CONF_LAKE,
@@ -75,7 +76,8 @@ NOAA_PAUSE = 600
 # before a failed setup is retried, so that a slow network start is not an outage.
 TIMEOUT_PAUSE = 3
 # How long NOAA's last readings stand in for new ones, before Open-Meteo does: it
-# measures differently, so the sensor should not jump with every short outage.
+# measures differently, so the sensor should not jump with every short outage. They
+# stay for longer where Open-Meteo has nothing, such as in parts of the Great Lakes.
 NOAA_KEEP = timedelta(days=1)
 # Seconds between two place searches: Nominatim allows one a second.
 SEARCH_PAUSE = 1.1
@@ -327,7 +329,8 @@ class SeaTemperatureAPI:
         self.hass = hass
         self._headers = {"User-Agent": DEFAULT_USER_AGENT}
         self._noaa_average: tuple[date, dict[str, float]] | None = None
-        self._noaa_days: tuple[datetime, dict[date, float], bool] | None = None
+        # NOAA's last readings, as JSON: the coordinator keeps them over a restart.
+        self.noaa_days: dict[str, Any] | None = None
         # Whether there is ice on the water; None where the source does not say.
         self._ice: bool | None = None
         # None where Alplakes has no value for a day.
@@ -675,22 +678,54 @@ class SeaTemperatureAPI:
                 f"({longitude})",
             )
         except SeaTemperatureError as err:
-            now = datetime.now(UTC)
-            if self._noaa_days and now - self._noaa_days[0] < NOAA_KEEP:
-                self._ice = self._noaa_days[2]
-                return self._noaa_days[1], None
-            try:
-                days = await self._get_sea_days(latitude, longitude, err)
-            except SeaTemperatureError as other:
-                _LOGGER.debug("Open-Meteo has no answer either: %s", other)
-                days = {}
-            if not days:
-                raise
-            return days, SOURCE_OPEN_METEO_SEA
+            kept = self.noaa_days
+            if (
+                not kept
+                or datetime.now(UTC) - datetime.fromisoformat(kept["read"]) >= NOAA_KEEP
+            ):
+                try:
+                    days, source = await self._get_stand_in(latitude, longitude, err)
+                except SeaTemperatureError as other:
+                    _LOGGER.debug("Open-Meteo has no answer either: %s", other)
+                    days = {}
+                if days:
+                    # Or one failed request would bring back days that are long over.
+                    self.noaa_days = None
+                    return days, source
+                if not kept:
+                    raise
+            self._ice = kept["ice"]
+            return {
+                date.fromisoformat(day): value for day, value in kept["days"].items()
+            }, None
         days = {reading.day: reading.celsius for reading in readings}
         self._ice = bool(readings) and max(readings).ice
-        self._noaa_days = (datetime.now(UTC), days, self._ice)
+        if days:
+            self.noaa_days = {
+                "read": datetime.now(UTC).isoformat(),
+                "days": {day.isoformat(): value for day, value in days.items()},
+                "ice": self._ice,
+            }
         return days, None
+
+    async def _get_stand_in(
+        self, latitude: float, longitude: float, failed: SeaTemperatureError
+    ) -> tuple[dict[date, float], str | None]:
+        """Return the days of Open-Meteo at a NOAA cell and which model they are from."""
+        if days := await self._get_sea_days(latitude, longitude, failed):
+            return days, SOURCE_OPEN_METEO_SEA
+        # The marine model has no temperature for the largest lakes, the lake model
+        # has one for parts of them. The search counts as 25 requests, so its result is
+        # shared: a failed setup is retried every few minutes, with a new object.
+        lakes = self.hass.data[DOMAIN].setdefault("stand_in_lakes", {})
+        cell = (latitude, longitude)
+        if cell not in lakes:
+            lakes[cell] = await self._find_model_water(latitude, longitude, None)
+        if (lake := lakes[cell]) is None:
+            return {}, None
+        return await self._get_model_days(
+            lake[CONF_LATITUDE], lake[CONF_LONGITUDE]
+        ), SOURCE_OPEN_METEO
 
     async def _find_alpine_lake(
         self, latitude: float, longitude: float, is_lake: bool
@@ -713,6 +748,23 @@ class SeaTemperatureAPI:
             CONF_LATITUDE: round(latitude, 2),
             CONF_LONGITUDE: round(longitude, 2),
         }
+
+    async def get_lake_names(self, lake: str) -> dict[str, str]:
+        """Return what an Alplakes lake is called, by language."""
+        # The names are those of the whole lake, not of the model's basin.
+        key = next(
+            (key for key, model in ALPLAKES_MODELS.items() if model == lake), lake
+        )
+        text = await self._get(ALPLAKES_LAKES_URL)
+        try:
+            names = next(
+                (item["name"] for item in json.loads(text) if item["key"] == key),
+                # Steinsee is not in the list.
+                {"EN": key.capitalize()},
+            )
+            return {language: name.strip() for language, name in names.items()}
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(f"Unexpected Alplakes lakes: {err}") from err
 
     async def _find_model_water(
         self,
@@ -909,6 +961,27 @@ class SeaTemperatureAPI:
                 | {"time": asked.isoformat()}
                 for key, fields in SEA_STATE.items()
                 if current[fields["value"]] is not None
+            }
+        except (KeyError, TypeError, ValueError) as err:
+            raise SeaTemperatureError(
+                f"Unexpected answer from Open-Meteo: {err}"
+            ) from err
+
+    async def get_air(self, entry_data: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the air temperature, in the form of the sea state."""
+        params = {
+            "latitude": entry_data[CONF_LATITUDE],
+            "longitude": entry_data[CONF_LONGITUDE],
+            "current": "temperature_2m",
+        }
+        text = await self._get_open_meteo(OPEN_METEO_URL, params)
+        try:
+            current = json.loads(text)["current"]
+            if current["temperature_2m"] is None:
+                return {}
+            asked = datetime.fromisoformat(current["time"]).replace(tzinfo=UTC)
+            return {
+                "air": {"value": current["temperature_2m"], "time": asked.isoformat()}
             }
         except (KeyError, TypeError, ValueError) as err:
             raise SeaTemperatureError(

@@ -77,6 +77,12 @@ export function formatDate(date: Date, hass?: HomeAssistant): string {
   return formatWith(date, hass, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+/** The day of an ISO date. Built from its parts, so that the time zone does not shift it. */
+export function parseDay(date?: string): Date | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(date ?? '');
+  return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : undefined;
+}
+
 /** A day, month and clock time, for the "last updated" line. */
 export function formatShortDateTime(date: Date, hass?: HomeAssistant): string {
   const hour12 = useHour12(hass);

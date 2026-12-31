@@ -41,6 +41,8 @@ export interface SeaTemperatureData {
   /** Without area and country, for the small card and the badge. */
   short_name: string;
   country?: string;
+  /** The lake a place is at, unless its name says so. */
+  lake?: string;
   temperature: string;
   yesterday?: string;
   last_week?: string;
@@ -49,10 +51,11 @@ export interface SeaTemperatureData {
   source?: string;
   /** The source reports ice on the water. */
   ice?: boolean;
-  /** The sea at this moment, where a model covers it. */
+  /** The air and the sea at this moment, where a model covers it. */
+  air?: SeaReading;
   waves?: SeaReading;
   current?: SeaReading;
-  /** The entities of those two, also while they have no reading. */
+  /** The entities of those three, also while they have no reading. */
   sea_entities?: string[];
   average_min?: string;
   average_max?: string;
@@ -72,9 +75,10 @@ export function fromCelsius(celsius: number, unit?: string): number {
   return unit === 'K' ? Math.round((celsius + 273.15) * 100) / 100 : celsius;
 }
 
-type SeaStateEntities = { waves?: string; current?: string };
+type SeaStateEntities = { air?: string; waves?: string; current?: string };
+const SEA_STATE_KEYS = ['air', 'waves', 'current'];
 
-/** The sensors for waves and current of each device. The registry only changes when an entity does. */
+/** The sensors for air, waves and current of each device. The registry only changes when an entity does. */
 const seaStateOfRegistry = new WeakMap<object, Map<string, SeaStateEntities>>();
 
 function seaStateEntities(hass: HomeAssistant, deviceId: string | undefined): SeaStateEntities {
@@ -82,7 +86,7 @@ function seaStateEntities(hass: HomeAssistant, deviceId: string | undefined): Se
   if (!devices) {
     devices = new Map();
     for (const [id, { platform, device_id: device, translation_key: key }] of Object.entries(hass.entities)) {
-      if (platform !== 'seatemperatures' || !device || (key !== 'waves' && key !== 'current')) continue;
+      if (platform !== 'seatemperatures' || !device || !key || !SEA_STATE_KEYS.includes(key)) continue;
       devices.set(device, { ...devices.get(device), [key]: id });
     }
     seaStateOfRegistry.set(hass.entities, devices);
@@ -110,11 +114,25 @@ function monthMean(charts: unknown): number | undefined {
     : Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 100) / 100;
 }
 
-/** Tells the temperature of a place from its waves and current. */
-export function isTemperature(entity: HassEntity): boolean {
+/** The registry tells the air from the water: without a reading, their sensors look the same. */
+const isAir = (hass: HomeAssistant, entityId: string) => {
+  const entry = hass.entities?.[entityId];
+  return entry?.platform === 'seatemperatures' && entry.translation_key === 'air';
+};
+
+/** The sensors a place cannot be picked from, though they report a temperature. */
+export const airSensors = (hass: HomeAssistant | undefined): string[] =>
+  Object.keys(hass?.entities ?? {}).filter((id) => isAir(hass!, id));
+
+/** Tells the temperature of the water from the air, waves and current of a place. */
+export function isWaterTemperature(hass: HomeAssistant, entity: HassEntity): boolean {
+  if (isAir(hass, entity.entity_id)) return false;
   const { device_class: deviceClass, unit_of_measurement: unit } = entity.attributes;
   return deviceClass === 'temperature' || unit === '°C' || unit === '°F';
 }
+
+/** Without case, spaces and dots: "Lake St. Moritz" is Alplakes' "Lake St Moritz". */
+const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}]/gu, '');
 
 /** A sensor that reports a number and carries this integration's own attributes. */
 export function isSuitablePlace(hass: HomeAssistant | undefined, entityId: string): boolean {
@@ -184,7 +202,7 @@ export function computePlaces(
       // 3. Fallback to first sensor
       tempEntity =
         deviceEntities.find((e) => e.attributes.yesterday !== undefined) ||
-        deviceEntities.find(isTemperature) ||
+        deviceEntities.find((e) => isWaterTemperature(hass, e)) ||
         deviceEntities[0];
     }
 
@@ -195,9 +213,9 @@ export function computePlaces(
         places.push(problemPlace(tempEntity.entity_id, customName, resolved.reason));
         return;
       }
-      // Waves or a current are numbers too, and would be rated as ice-cold water.
+      // Air, waves or a current are numbers too, and would be rated as water.
       const { device_class: deviceClass } = tempEntity.attributes;
-      if (deviceClass && deviceClass !== 'temperature') {
+      if ((deviceClass && deviceClass !== 'temperature') || isAir(hass, tempEntity.entity_id)) {
         places.push(problemPlace(tempEntity.entity_id, customName, 'not_numeric'));
         return;
       }
@@ -222,12 +240,14 @@ export function computePlaces(
           config.show_country && attr.country && !name.includes(String(attr.country))
             ? String(attr.country)
             : undefined,
+        lake: attr.lake && !letters(name).includes(letters(String(attr.lake))) ? String(attr.lake) : undefined,
         temperature: tempEntity.state,
         yesterday: convert(attr.yesterday),
         last_week: convert(attr.last_week),
         date: attr.date ? String(attr.date) : undefined,
         source: attr.source ? String(attr.source) : undefined,
         ice: attr.ice === true,
+        air: seaReading(hass.states[sea.air ?? '']),
         waves: seaReading(hass.states[sea.waves ?? '']),
         current: seaReading(hass.states[sea.current ?? '']),
         sea_entities: Object.values(sea),

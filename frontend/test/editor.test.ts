@@ -59,6 +59,20 @@ describe('SeaTemperaturesCardEditor', () => {
       editor.remove();
     });
 
+    it('leaves the air out of the picker', async () => {
+      const editor = await setupEditor();
+      const air = 'sensor.beach_air';
+      editor.hass = {
+        ...editor.hass,
+        entities: { [air]: { entity_id: air, platform: 'seatemperatures', translation_key: 'air' } },
+      } as unknown as HomeAssistant;
+      editor.setConfig({ type: 'custom:sea-temperatures-card', places: ['sensor.beach'] });
+      await editor.updateComplete;
+      const picker = editor.shadowRoot!.querySelector('ha-selector') as unknown as { selector: object };
+      expect(picker.selector).toMatchObject({ entity: { exclude_entities: [air] } });
+      editor.remove();
+    });
+
     it('renders the places list and title correctly', async () => {
       const editor = await setupEditor();
 

@@ -292,7 +292,7 @@ describe('SeaTemperaturesCard', () => {
       const show = async (
         config: object,
         ice: boolean,
-        wave: { state?: string; direction?: number; flow?: string } = {},
+        wave: { state?: string; direction?: number; flow?: string; air?: string } = {},
       ) => {
         const card = await setupCard({ show_last_updated: true, ...config });
         const base = card.hass;
@@ -304,6 +304,7 @@ describe('SeaTemperaturesCard', () => {
             ...base.entities,
             [waves]: { entity_id: waves, device_id: 'device-1', platform: 'seatemperatures', translation_key: 'waves' },
             [current]: { device_id: 'device-1', platform: 'seatemperatures', translation_key: 'current' },
+            'sensor.beach_air': { device_id: 'device-1', platform: 'seatemperatures', translation_key: 'air' },
           },
           states: {
             'sensor.sea_temp_sensor': {
@@ -315,6 +316,13 @@ describe('SeaTemperaturesCard', () => {
               state: wave.state ?? '1.14',
               attributes: { unit_of_measurement: 'm', direction: wave.direction, time: '2026-03-14T22:15:00+00:00' },
             },
+            ...(wave.air && {
+              'sensor.beach_air': {
+                entity_id: 'sensor.beach_air',
+                state: wave.air,
+                attributes: { unit_of_measurement: '°C', device_class: 'temperature' },
+              },
+            }),
             ...(wave.flow && {
               [current]: {
                 entity_id: current,
@@ -367,6 +375,8 @@ describe('SeaTemperaturesCard', () => {
       expect(frozen.card.shadowRoot!.querySelector('.bathing-marker')).toBeNull();
       expect((await show({}, false)).texts()).toEqual(['Waves 1.1 m']);
       expect((await show({}, false, { state: 'unavailable' })).texts()).toEqual([]);
+      expect((await show({}, false, { air: '-2.94' })).texts()).toEqual(['Air -2.9°C', 'Waves 1.1 m']);
+      expect((await show({ show_sea_state: false }, false, { air: '-2.94' })).texts()).toEqual([]);
       expect((await show({}, false, { state: 'unknown', flow: '0.0' })).texts()).toEqual(['Current 0.0 km/h']);
     });
 
@@ -442,6 +452,24 @@ describe('SeaTemperaturesCard', () => {
       } as HomeAssistant;
       await card.updateComplete;
       expect(card.shadowRoot?.querySelector('.place-country')?.textContent ?? null).toBe(country);
+      card.remove();
+    });
+
+    it.each([
+      ['Lindau', false, 'Lake St Moritz'],
+      ['Lindau', true, 'Lake St Moritz, Germany'],
+      ['Lake St. Moritz (Grisons)', false, null],
+    ])('names the lake of %s once', async (name, show_country, text) => {
+      const card = await setupCard({ show_country });
+      const sensor = card.hass.states['sensor.sea_temp_sensor'];
+      const attributes = { ...sensor.attributes, country: 'Germany', lake: 'Lake St Moritz' };
+      card.hass = {
+        ...card.hass,
+        devices: { 'device-1': { id: 'device-1', name } },
+        states: { 'sensor.sea_temp_sensor': { ...sensor, attributes } },
+      } as HomeAssistant;
+      await card.updateComplete;
+      expect(card.shadowRoot?.querySelector('.place-country')?.textContent ?? null).toBe(text);
       card.remove();
     });
 

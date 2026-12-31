@@ -24,12 +24,14 @@ from custom_components.seatemperatures.api import (
     _years_before,
 )
 from custom_components.seatemperatures.const import (
+    ALPLAKES_LAKES_URL,
     ALPLAKES_OUTLINES_URL,
     ALPLAKES_POINT_URL,
     CONF_AREA,
     CONF_COUNTRY,
     CONF_DISPLAY_NAME,
     CONF_LAKE,
+    CONF_LAKE_NAMES,
     CONF_PATH,
     CONF_PLACE,
     CONF_SOURCE,
@@ -47,8 +49,9 @@ from custom_components.seatemperatures.const import (
 )
 from custom_components.seatemperatures.parser import validate_location_path
 
-# The original, which conftest.py replaces.
+# The originals, which conftest.py replaces.
 GET_SEA_STATE = SeaTemperatureAPI.get_sea_state
+GET_AIR = SeaTemperatureAPI.get_air
 RECENT = re.compile(DATASET_RECENT)
 HISTORY = re.compile(DATASET_HISTORY)
 PATH = "/europe/germany/island-of-sylt/"
@@ -550,7 +553,11 @@ async def test_an_alpine_lake_gets_its_average_in_the_background(
         )
     # Alplakes has enough of us for now.
     aioclient_mock.get(re.compile(rf"/como/{years[4]:%Y%m%d}0000/"), status=429)
-    entry = MockConfigEntry(domain=DOMAIN, version=4, data={CONF_PLACE: "Como"} | COMO)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={CONF_PLACE: "Como", CONF_LAKE_NAMES: {"EN": "Lake Como"}} | COMO,
+    )
     entry.add_to_hass(hass)
 
     with patch("custom_components.seatemperatures.api.ALPLAKES_PAUSE", 0):
@@ -588,6 +595,67 @@ async def test_an_alpine_lake_gets_its_average_in_the_background(
         await entry.runtime_data.async_refresh()
         await hass.async_block_till_done(wait_background_tasks=True)
         assert len(_urls(aioclient_mock, LAKE_POINT)) == 1 + 6 + 1
+
+
+@pytest.mark.parametrize(
+    ("model", "language", "name"),
+    [
+        ("upperconstance", "de", "Bodensee"),
+        ("upperconstance", "nl", "Lake Constance"),
+        ("neuchatel", "fr", "Lac de Neuchâtel"),
+        ("steinsee", "de", "Steinsee"),
+        # No name is no reason to lose the sensor.
+        ("como", "nl", None),
+    ],
+)
+async def test_the_name_of_an_alpine_lake(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    model: str,
+    language: str,
+    name: str | None,
+) -> None:
+    """A place added before gets it as well, and the list is loaded once."""
+    hass.config.language = language
+    lakes = [
+        {"key": "constance", "name": {"EN": "Lake Constance", "DE": "Bodensee"}},
+        # With the space that Alplakes has there.
+        {"key": "como", "name": {"DE": "Comer See"}},
+        {"key": "neuchatel", "name": {"EN": "Lake N", "FR": "Lac de Neuchâtel "}},
+    ]
+    today = datetime.now(UTC).date()
+    aioclient_mock.get(LAKE_POINT, json=_lake_answer(today, [7.1]))
+    aioclient_mock.get(ALPLAKES_LAKES_URL, status=503)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={CONF_PLACE: "Lindau"} | COMO | {CONF_LAKE: model},
+    )
+    entry.add_to_hass(hass)
+
+    def lake() -> str | None:
+        state = hass.states.get("sensor.seatemperatures_lindau_today")
+        assert state.state == "7.1"
+        return state.attributes.get("lake")
+
+    with patch("custom_components.seatemperatures.api.ALPLAKES_PAUSE", 0):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.state is ConfigEntryState.LOADED
+        assert lake() is None
+
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(LAKE_POINT, json=_lake_answer(today, [7.1]))
+        aioclient_mock.get(ALPLAKES_LAKES_URL, json=lakes)
+        for _ in range(2):
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert lake() == name
+        # The sensor is still there after a restart.
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert lake() == name
+    assert len(_urls(aioclient_mock, re.compile("list.json"))) == 1
 
 
 async def test_readings_of_a_lake_from_the_weather_model(
@@ -747,6 +815,56 @@ async def test_waves_and_current_at_the_sea(
         assert sensor("today").state == "4.0"
 
 
+async def test_the_air_at_a_lake_and_at_the_sea(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    lake = {CONF_SOURCE: SOURCE_OPEN_METEO, CONF_LATITUDE: 46.8, CONF_LONGITUDE: 17.7}
+    entries = [
+        MockConfigEntry(domain=DOMAIN, version=4, data={CONF_PLACE: name} | data)
+        for name, data in (("Lake", lake), ("Sea", CELL))
+    ]
+    air = re.compile(r"/forecast.*current=temperature_2m")
+
+    async def refresh(answer: dict) -> None:
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(HISTORY, json=_table())
+        aioclient_mock.get(RECENT, json=_month())
+        aioclient_mock.get(air, **answer)
+        aioclient_mock.get(MODEL, json=_model(1, water=(0,)))
+        for entry in entries:
+            if entry.state is ConfigEntryState.LOADED:
+                await entry.runtime_data.async_refresh()
+            else:
+                entry.add_to_hass(hass)
+                await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    waves = {"waves": {"value": 1.2}}
+    with (
+        patch.object(SeaTemperatureAPI, "get_air", GET_AIR),
+        patch.object(SeaTemperatureAPI, "get_sea_state", return_value=waves),
+    ):
+        # Not every point has one.
+        await refresh({"json": {"current": {"temperature_2m": None} | AT}})
+        assert hass.states.get("sensor.seatemperatures_lake_air") is None
+
+        await refresh({"json": {"current": {"temperature_2m": -2.9} | AT}})
+        for place in ("lake", "sea"):
+            state = hass.states.get(f"sensor.seatemperatures_{place}_air")
+            assert state.state == "-2.9"
+            assert state.attributes["time"] == "2026-12-27T22:15:00+00:00"
+            assert state.attributes["friendly_name"].endswith(" Air temperature")
+            assert "Open-Meteo" in state.attributes["attribution"]
+            # The card would take it for the water.
+            assert not {"yesterday", "charts"} & set(state.attributes)
+
+        # Neither the waves nor the water depend on it.
+        await refresh({"status": 429})
+        assert hass.states.get("sensor.seatemperatures_sea_air").state == "unavailable"
+        assert hass.states.get("sensor.seatemperatures_sea_waves").state == "1.2"
+        assert hass.states.get("sensor.seatemperatures_sea_today").state == "4.0"
+
+
 async def test_a_lake_has_no_waves(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -818,6 +936,7 @@ async def test_an_older_lake_entry_is_found_by_its_name(
     path = "/europe/germany/lindau/"
     aioclient_mock.get(LEGACY_BASE_URL + path, text="<html>All locations</html>")
     aioclient_mock.get(SEARCH, json=[_found("Lindau", "47.55", "9.69", "Bavaria")])
+    aioclient_mock.get(ALPLAKES_LAKES_URL, json=[])
     aioclient_mock.get(OUTLINES, json=LAKES)
     today = datetime.now(UTC).date()
     aioclient_mock.get(
@@ -1310,6 +1429,34 @@ async def test_a_short_outage_does_not_change_the_source(
     assert data["source"] == SOURCE_OPEN_METEO_SEA
 
 
+async def test_old_readings_do_not_come_back_once_replaced(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, hass_storage, freezer
+) -> None:
+    """One refusal by Open-Meteo brought back the temperature of ten days ago."""
+    aioclient_mock.get(RECENT, json=_month())
+    aioclient_mock.get(HISTORY, json=_table())
+    entry = MockConfigEntry(domain=DOMAIN, version=4, data={CONF_PLACE: "Sylt"} | CELL)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.runtime_data.data["source"] is None
+
+    freezer.tick(timedelta(days=10))
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(SEA, json=_sea())
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.data["source"] == SOURCE_OPEN_METEO_SEA
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, status=503)
+    aioclient_mock.get(SEA, status=429)
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    # Nor after a restart.
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
 async def test_a_dead_network_is_not_blamed_on_noaa(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
 ) -> None:
@@ -1508,3 +1655,118 @@ async def test_an_older_entry_starts_without_noaa_and_returns_to_it(
     assert state.state == "4.0"
     assert state.attributes["source"] == "NOAA"
     assert "attribution" not in state.attributes
+
+
+# --- the largest lakes, which Open-Meteo's marine model does not have -----
+
+ERIE = {CONF_LATITUDE: 42.875, CONF_LONGITUDE: -79.125}
+
+
+async def _setup_erie(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, version=4, data={CONF_PLACE: "Erie"} | ERIE)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return entry
+
+
+def _noaa_is_gone(aioclient_mock: AiohttpClientMocker, **model) -> None:
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, status=404)
+    aioclient_mock.get(HISTORY, status=404)
+    aioclient_mock.get(SEA, json=_sea(1, None))
+    aioclient_mock.get(re.compile(r"/forecast.*past_days=1&"), json=_model(**model))
+    aioclient_mock.get(
+        re.compile(r"/forecast.*past_days=30&"), json=_model(1, water=(0,))
+    )
+    aioclient_mock.get(ELEVATION, json={"elevation": [174]})
+
+
+async def test_the_last_readings_stay_where_nothing_stands_in(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, hass_storage, freezer
+) -> None:
+    aioclient_mock.get(RECENT, json=_month())
+    aioclient_mock.get(HISTORY, json=_table())
+    entry = await _setup_erie(hass)
+    key = f"{DOMAIN}.{entry.entry_id}"
+    assert key in hass_storage
+
+    # An answer without readings is no reason to forget the ones before.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, json=_table())
+    await entry.runtime_data.async_refresh()
+
+    _noaa_is_gone(aioclient_mock)
+    freezer.tick(timedelta(days=5))
+    # The restart: a new coordinator, which only has the file.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    state = hass.states.get("sensor.seatemperatures_erie_today")
+    assert state.state == "4.0"
+    assert state.attributes["source"] == "NOAA"
+    assert state.attributes["date"] == LATEST.isoformat()
+    assert state.attributes["ice"] is False
+    assert len(state.attributes["charts"]["last_thirty"]["series"]) == 30
+
+    # Also when Open-Meteo is down as well.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(re.compile("."), status=503)
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.last_update_success
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert key not in hass_storage
+
+
+async def test_the_lake_model_stands_in_where_it_has_the_lake(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    _noaa_is_gone(aioclient_mock, water=(12,))
+    with patch.object(SeaTemperatureAPI, "get_sea_state", return_value={}) as waves:
+        entry = await _setup_erie(hass)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    state = hass.states.get("sensor.seatemperatures_erie_today")
+    assert state.state == "6.0"
+    assert state.attributes["source"] == "Open-Meteo"
+    assert "Open-Meteo" in state.attributes["attribution"]
+    # The entry still belongs to NOAA, and its waves are not left to get old.
+    assert CONF_SOURCE not in entry.data
+    assert waves.call_count == 2
+    # The point is searched for once.
+    assert len(_urls(aioclient_mock, re.compile(r"/forecast.*past_days=1&"))) == 1
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RECENT, json=_month())
+    aioclient_mock.get(HISTORY, json=_table())
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    state = hass.states.get("sensor.seatemperatures_erie_today")
+    assert (state.state, state.attributes["source"]) == ("4.0", "NOAA")
+
+
+async def test_a_lake_the_model_does_not_have_is_searched_for_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Every retry of a failed setup would otherwise cost 25 requests."""
+    _noaa_is_gone(aioclient_mock)
+    entry = await _setup_erie(hass)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert len(_urls(aioclient_mock, RECENT)) == 2
+    assert len(_urls(aioclient_mock, MODEL)) == 1
+
+
+async def test_no_lake_stands_in_while_the_marine_model_is_down(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The place may be at the sea: nobody said that it has no temperature there."""
+    aioclient_mock.get(RECENT, status=404)
+    aioclient_mock.get(SEA, status=503)
+    with pytest.raises(SeaTemperatureError, match="404"):
+        await SeaTemperatureAPI(hass).get_temperatures(CELL)
+    assert not _urls(aioclient_mock, MODEL)

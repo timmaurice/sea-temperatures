@@ -13,7 +13,11 @@ from .const import (
     CONF_PLACE_ID,
     DOMAIN,
 )
-from .coordinator import SeaTemperatureConfigEntry, SeaTemperatureCoordinator
+from .coordinator import (
+    SeaTemperatureConfigEntry,
+    SeaTemperatureCoordinator,
+    noaa_store,
+)
 
 PLATFORMS = [Platform.SENSOR]
 _LOGGER = logging.getLogger(__name__)
@@ -258,3 +262,10 @@ async def async_unload_entry(
     # Core drops entry.runtime_data once the unload succeeded, so there is no
     # hass.data bookkeeping left to undo here.
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(
+    hass: HomeAssistant, entry: SeaTemperatureConfigEntry
+) -> None:
+    """Delete the readings kept for a removed entry."""
+    await noaa_store(hass, entry).async_remove()

@@ -16,7 +16,7 @@
     "show_chart": "Show historical chart (30d)",
     "show_country": "Append country to place name",
     "show_bathing": "Show bathing scale",
-    "show_sea_state": "Show waves and current",
+    "show_sea_state": "Show air temperature, waves and current",
     "chart_smoothing": "Chart smoothing",
     "chart_smoothing_options": {
       "smooth": "Smooth",
@@ -44,6 +44,7 @@
     "chart_description": "30-day trend",
     "ice": "Ice",
     "ice_hint": "Ice on the water",
+    "air": "Air",
     "waves": "Waves",
     "waves_direction": {
       "n": "from the north",
@@ -79,7 +80,7 @@
     "entity_problem": {
       "not_found": "Entity {entity} was not found.",
       "wrong_domain": "{entity} is not a sensor.",
-      "not_numeric": "{entity} does not report a temperature.",
+      "not_numeric": "{entity} does not report a water temperature.",
       "unavailable": "{entity} is unavailable."
     }
   },

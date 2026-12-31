@@ -2,6 +2,7 @@ import { LitElement, html, css, TemplateResult, unsafeCSS } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { HomeAssistant, LovelaceCardEditor, SeaTemperaturesCardConfig, PlaceConfig } from './types.js';
 import { localize } from './localize.js';
+import { airSensors } from './places.js';
 import { fireEvent } from './utils.js';
 import editorStyles from './styles/editor.styles.scss';
 
@@ -213,7 +214,12 @@ export class SeaTemperaturesCardEditor extends LitElement implements LovelaceCar
                   // Render whichever selector matches how the place is configured, so an
                   // entity-based config stays editable instead of showing an empty row.
                   const selector = SeaTemperaturesCardEditor._isEntityTarget(target)
-                    ? { entity: { filter: [{ integration: 'seatemperatures', device_class: 'temperature' }] } }
+                    ? {
+                        entity: {
+                          filter: [{ integration: 'seatemperatures', device_class: 'temperature' }],
+                          exclude_entities: airSensors(this.hass),
+                        },
+                      }
                     : { device: { integration: 'seatemperatures' } };
 
                   return html`

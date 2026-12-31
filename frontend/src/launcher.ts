@@ -9,14 +9,15 @@ import {
   SeaTemperaturesCardConfig,
 } from './types.js';
 import { DEFAULTS, TREND, choice, withoutDefaults } from './editor.js';
-import { formatNumber, isNumeric } from './format.js';
+import { formatDate, formatNumber, isNumeric, parseDay } from './format.js';
 import { localize } from './localize.js';
 import {
   SeaTemperatureData,
   bathingLevel,
   computePlaces,
   isSuitablePlace,
-  isTemperature,
+  isWaterTemperature,
+  airSensors,
   placeColor,
   trendColor,
   trendOf,
@@ -27,6 +28,8 @@ import styles from './styles/launcher.styles.scss';
 const CARD_ELEMENT_NAME = 'sea-temperatures-card';
 const TILE_ELEMENT_NAME = 'sea-temperatures-tile-card';
 const BADGE_ELEMENT_NAME = 'sea-temperatures-badge';
+/** From this age in days on, a reading comes with its date. NOAA's are two days old, and stay while it is down. */
+const OLD_READING = 7;
 const DOCS = 'https://github.com/timmaurice/sea-temperatures';
 
 export interface LauncherConfig {
@@ -53,7 +56,7 @@ declare global {
 function allPlaces(hass: HomeAssistant | undefined): string[] {
   return Object.keys(hass?.states ?? {})
     .filter((id) => id.startsWith('sensor.') && hass?.entities?.[id]?.platform === 'seatemperatures')
-    .filter((id) => isTemperature(hass!.states[id]))
+    .filter((id) => isWaterTemperature(hass!, hass!.states[id]))
     .sort();
 }
 
@@ -113,16 +116,22 @@ abstract class SeaTemperaturesLauncher extends LitElement {
     return html`<span class="hint-text" title=${full} aria-label=${full} role="note">${short}</span>`;
   }
 
-  /** How the water feels and the change since yesterday or from the average, or that there is no reading. */
+  /**
+   * How the water feels and the change since yesterday or from the average, or that there is no reading.
+   * An old reading has its date instead of the change.
+   */
   private _facts(place: SeaTemperatureData): { text: string; color?: string }[] {
     const level = bathingLevel(place);
     if (!level) return [{ text: localize(this.hass, 'launcher.no_data') }];
     const trend = this._config?.card?.trend;
-    const delta = trendOf(place, trend)?.delta;
+    const day = parseDay(place.date);
+    const isOld = day !== undefined && Date.now() - day.getTime() >= OLD_READING * 86_400_000;
+    const delta = isOld ? undefined : trendOf(place, trend)?.delta;
     const arrow = delta ? (delta > 0 ? '↑' : '↓') : '→';
     // What matters most comes first: what does not fit into a narrow row is left out.
     return [
       ...(place.ice ? [{ text: localize(this.hass, 'card.ice') }] : []),
+      ...(isOld ? [{ text: formatDate(day, this.hass) }] : []),
       { text: localize(this.hass, `card.bathing.${level.key}`) },
       ...(delta === undefined
         ? []
@@ -237,7 +246,7 @@ export class SeaTemperaturesTileCard extends SeaTemperaturesLauncher implements 
   }
 
   public getGridOptions(): LovelaceGridOptions {
-    return { columns: 6, min_columns: 3, rows: 'auto', min_rows: 1 };
+    return { columns: 12, min_columns: 3, rows: 'auto', min_rows: 1 };
   }
 
   protected _renderContent(): TemplateResult {
@@ -308,14 +317,29 @@ abstract class SeaTemperaturesLauncherEditor extends LitElement implements Lovel
       ? [
           {
             name: 'place',
-            selector: !place || isEntity(place) ? { entity: { filter: entityFilter } } : { device: { filter } },
+            selector:
+              !place || isEntity(place)
+                ? { entity: { filter: entityFilter, exclude_entities: airSensors(this.hass) } }
+                : { device: { filter } },
           },
           { name: 'name', selector: { text: {} } },
           { name: 'show_name', selector: { boolean: {} } },
         ]
       : // The picker only knows entities; devices and own names stay as written in YAML.
         (places ?? []).every(isEntity)
-        ? [{ name: 'places', selector: { entity: { multiple: true, reorder: true, filter: entityFilter } } }]
+        ? [
+            {
+              name: 'places',
+              selector: {
+                entity: {
+                  multiple: true,
+                  reorder: true,
+                  filter: entityFilter,
+                  exclude_entities: airSensors(this.hass),
+                },
+              },
+            },
+          ]
         : [];
     return [
       ...own,

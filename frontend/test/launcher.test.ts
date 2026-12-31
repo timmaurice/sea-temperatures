@@ -2,6 +2,7 @@ import { LitElement } from 'lit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../src/sea-temperatures-card';
 import { SeaTemperaturesBadge, SeaTemperaturesTileCard } from '../src/launcher';
+import { airSensors } from '../src/places';
 import { HomeAssistant, LovelaceCard, SeaTemperaturesCardConfig } from '../src/types';
 
 type Launcher = LitElement & LovelaceCard;
@@ -95,6 +96,11 @@ describe(TILE, () => {
     expect((await open(el))._config.places).toEqual([SYLT]);
   });
 
+  it('is as wide as its section, unless the user makes it narrower', () => {
+    const card = document.createElement(TILE) as HTMLElement & { getGridOptions(): object };
+    expect(card.getGridOptions()).toMatchObject({ columns: 12, min_columns: 3 });
+  });
+
   it('has an editor that survives a place without a list', async () => {
     const editor = document.createElement(`${TILE}-editor`) as Launcher & { schema(): { name: string }[] };
     editor.setConfig({ type: `custom:${TILE}`, places: SYLT });
@@ -135,6 +141,20 @@ describe(TILE, () => {
     expect(await color(17)).toBeNull();
   });
 
+  it('gives an old reading its date instead of the change', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 31, 12) });
+    try {
+      const facts = async (date: string) => {
+        const hass = makeHass({ [SYLT]: { attributes: { date } } });
+        return texts(await mount(TILE, { places: [SYLT] }, hass), '.fact');
+      };
+      expect(await facts('2026-12-25')).toEqual(['Dangerously cold', '↓ 0.3°C']);
+      expect(await facts('2026-12-24')).toEqual(['Dec 24, 2026', 'Dangerously cold']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says first that there is ice', async () => {
     const el = await mount(TILE, { places: [SYLT] }, makeHass({ [SYLT]: { state: '0.2', attributes: { ice: true } } }));
     expect(texts(el, '.fact').slice(0, 2)).toEqual(['Ice', 'Dangerously cold']);
@@ -161,11 +181,37 @@ describe(TILE, () => {
 
     // Picked by hand, it is no temperature either.
     const picked = await mount(TILE, { places: [waves] }, hass);
-    expect($(picked, '.hint-text')!.title).toBe(`${waves} does not report a temperature.`);
+    expect($(picked, '.hint-text')!.title).toBe(`${waves} does not report a water temperature.`);
 
     const suggest = window.customCards!.find((card) => card.type === 'sea-temperatures-card')!.getEntitySuggestion!;
     expect(suggest(hass, waves)).toBeNull();
     expect(suggest(hass, CORFU)).not.toBeNull();
+  });
+
+  it('never takes the air for the water', async () => {
+    const air = 'sensor.seatemperatures_corfu_air';
+    const hass = makeHass();
+    const attributes = { unit_of_measurement: '°C', device_class: 'temperature' };
+    hass.entities[air] = {
+      entity_id: air,
+      platform: 'seatemperatures',
+      device_id: 'corfu',
+      translation_key: 'air',
+    };
+    hass.states = {
+      [air]: { ...hass.states[CORFU], entity_id: air, state: '30.5', attributes },
+      [CORFU]: { ...hass.states[CORFU], state: 'unavailable', attributes },
+    };
+    // Every place, and the device of one: the water has no reading, so neither has the row.
+    for (const config of [{}, { places: ['corfu'] }]) {
+      const el = await mount(TILE, config, hass);
+      expect(texts(el, '.fact')).toEqual(['No data']);
+    }
+    const picked = await mount(TILE, { places: [air] }, hass);
+    expect($(picked, '.hint-text')!.title).toBe(`${air} does not report a water temperature.`);
+    const suggest = window.customCards!.find((card) => card.type === 'sea-temperatures-card')!.getEntitySuggestion!;
+    expect(suggest(hass, air)).toBeNull();
+    expect(airSensors(hass)).toEqual([air]);
   });
 
   it('leaves area and country to the tooltip, but keeps a name the user gave', async () => {
@@ -319,6 +365,21 @@ describe('the editors', () => {
       show_name: false,
       card: { show_bathing: true },
     });
+  });
+
+  it('leaves the air out of the pickers', async () => {
+    const air = 'sensor.seatemperatures_corfu_air';
+    const hass = makeHass();
+    hass.entities[air] = { entity_id: air, platform: 'seatemperatures', translation_key: 'air' };
+    for (const [tag, config, name] of [
+      [TILE, {}, 'places'],
+      [BADGE, { place: SYLT }, 'place'],
+    ] as const) {
+      const el = await edit(tag, config);
+      el.hass = hass;
+      const { selector } = el.schema().find((field) => field.name === name)!;
+      expect(selector).toMatchObject({ entity: { exclude_entities: [air] } });
+    }
   });
 
   it('leaves places alone that the picker cannot show', async () => {

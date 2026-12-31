@@ -45,6 +45,9 @@
   },
   "entity": {
     "sensor": {
+      "air": {
+        "name": "Lufttemperatur"
+      },
       "waves": {
         "name": "Wellenhöhe"
       },

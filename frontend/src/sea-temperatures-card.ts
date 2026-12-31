@@ -18,14 +18,14 @@ import {
   computePlaces,
   fromCelsius,
   isSuitablePlace,
-  isTemperature,
+  isWaterTemperature,
   placeColor,
   toCelsius,
   trendColor,
   trendOf,
   waterColor,
 } from './places.js';
-import { formatDate, formatMonthDay, formatNumber, formatShortDateTime, isNumeric } from './format.js';
+import { formatDate, formatMonthDay, formatNumber, formatShortDateTime, isNumeric, parseDay } from './format.js';
 import { scaleTime, scaleLinear, type ScaleLinear, type ScaleTime } from 'd3-scale';
 import { line, area, curveMonotoneX, curveLinear, curveStepAfter } from 'd3-shape';
 import { extent, bisector } from 'd3-array';
@@ -65,6 +65,7 @@ const VALUE_ICONS: Record<string, string> = {
   'card.last_week': 'mdi:calendar-week',
   'card.average_avg': 'mdi:chart-bell-curve',
   'card.month_avg': 'mdi:chart-bell-curve',
+  'card.air': 'mdi:thermometer',
   'card.waves': 'mdi:waves',
   'card.current': 'mdi:waves-arrow-right',
 };
@@ -226,7 +227,8 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
       height += PLACE_HEADER_HEIGHT;
       if (config.show_bathing && !place?.unavailable) height += PLACE_BATHING_HEIGHT;
       if (place?.ice && !config.show_bathing) height += PLACE_ICE_HEIGHT;
-      const sea = config.show_sea_state !== false ? [place?.waves, place?.current].filter(Boolean).length : 0;
+      const sea =
+        config.show_sea_state !== false ? [place?.air, place?.waves, place?.current].filter(Boolean).length : 0;
       const stats = config.show_stats !== false && this._hasStats(place) ? 3 : 0;
       const values = (stats + sea) * PLACE_VALUE_HEIGHT;
       const chart = config.show_chart !== false && this._hasChart(place) ? PLACE_CHART_HEIGHT : 0;
@@ -414,6 +416,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
   /** Screen-reader summary for a place row. */
   private _placeAriaLabel(place: SeaTemperatureData): string {
     const parts = [place.name];
+    if (place.lake) parts.push(place.lake);
     if (place.country) parts.push(place.country);
     parts.push(place.unavailable ? place.temperature : `${place.temperature}${place.unit ?? ''}`);
     return parts.join(', ');
@@ -481,7 +484,13 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
                       <div class="place-info">
                         <div class="place-name-container">
                           <span class="place-name">${place.name}</span>
-                          ${place.country ? html`<span class="place-country">${place.country}</span>` : ''}
+                          ${
+                            place.lake || place.country
+                              ? html`<span class="place-country"
+                                  >${[place.lake, place.country].filter(Boolean).join(', ')}</span
+                                >`
+                              : ''
+                          }
                         </div>
                         ${
                           this._config.show_last_updated
@@ -537,10 +546,9 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
    */
   private _lastUpdatedText(place: SeaTemperatureData): string {
     if (place.unavailable) return localize(this.hass, 'launcher.no_data');
-    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(place.date ?? '');
-    if (match) {
-      // Built from parts so a bare ISO date is not shifted by the time zone.
-      const day = formatDate(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])), this.hass);
+    const date = parseDay(place.date);
+    if (date) {
+      const day = formatDate(date, this.hass);
       return place.source ? `${day} · ${place.source}` : day;
     }
     const state = this.hass.states[place.entity_id];
@@ -565,13 +573,13 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     </div>`;
   }
 
-  /** Everything with a name and a value: the temperatures to compare with, then the sea as it is now. */
+  /** Everything with a name and a value: the temperatures to compare with, then the air and the sea as they are now. */
   private _renderValues(place: SeaTemperatureData): TemplateResult | typeof nothing {
     const { yesterday, last_week: lastWeek } = place;
     const reference = this._reference(place);
     const stats = this._config.show_stats !== false && [yesterday, lastWeek, reference.avg].some(Boolean);
-    const { waves, current } = this._config.show_sea_state !== false ? place : {};
-    if (!stats && !waves && !current) return nothing;
+    const { air, waves, current } = this._config.show_sea_state !== false ? place : {};
+    if (!stats && !air && !waves && !current) return nothing;
     return html`<div class="values">
       ${
         stats
@@ -580,7 +588,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
             ${this._renderStat(place, reference.label, reference.avg)}`
           : nothing
       }
-      ${waves ? this._renderSeaReading('waves', waves) : nothing}
+      ${air ? this._renderSeaReading('air', air) : nothing} ${waves ? this._renderSeaReading('waves', waves) : nothing}
       ${current ? this._renderSeaReading('current', current) : nothing}
     </div>`;
   }
@@ -593,7 +601,10 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
   }
 
   /** The value and an arrow the way the water moves, which is in words for a screen reader and as a tooltip. */
-  private _renderSeaReading(kind: 'waves' | 'current', { value, unit, direction, time }: SeaReading): TemplateResult {
+  private _renderSeaReading(
+    kind: 'air' | 'waves' | 'current',
+    { value, unit, direction, time }: SeaReading,
+  ): TemplateResult {
     let arrow: TemplateResult | typeof nothing = nothing;
     // Still water goes nowhere, whatever the model says.
     if (direction !== undefined && value >= 0.05) {
@@ -611,7 +622,7 @@ export class SeaTemperaturesCard extends LitElement implements LovelaceCard {
     }
     return html`<div class="value-item sea" title=${time ? formatShortDateTime(new Date(time), this.hass) : nothing}>
       ${this._renderLabel(`card.${kind}`)}
-      <span class="value">${arrow}${formatNumber(value, this.hass, ONE_DIGIT)} ${unit}</span>
+      <span class="value">${arrow}${formatNumber(value, this.hass, ONE_DIGIT)}${kind === 'air' ? '' : ' '}${unit}</span>
     </div>`;
   }
 
@@ -1005,7 +1016,7 @@ if (!window.customCards.some((card) => card.type === ELEMENT_NAME)) {
     documentationURL: 'https://github.com/timmaurice/sea-temperatures',
     getEntitySuggestion: (hass: HomeAssistant, entityId: string) => {
       const entity = hass.states[entityId];
-      if (entityId.startsWith('sensor.seatemperatures_') && entity && isTemperature(entity)) {
+      if (entityId.startsWith('sensor.seatemperatures_') && entity && isWaterTemperature(hass, entity)) {
         return {
           config: {
             type: `custom:${ELEMENT_NAME}`,

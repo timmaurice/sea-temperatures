@@ -26,6 +26,7 @@ from .const import (
     CONF_AREA,
     CONF_COUNTRY,
     CONF_DISPLAY_NAME,
+    CONF_LAKE_NAMES,
     CONF_PLACE,
     CONF_SOURCE,
     DOMAIN,
@@ -55,9 +56,17 @@ SENSORS: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
-# Added once there is a value: not every sea is in the models, and no lake is asked.
+# Added once there is a value: not every sea is in the models, and a lake only has the air.
 # The keys are those of the sea state, and must not contain "_" (see the migration).
 SEA_STATE_SENSORS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="air",
+        translation_key="air",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+    ),
     SensorEntityDescription(
         key="waves",
         translation_key="waves",
@@ -195,6 +204,10 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
         for key in (CONF_COUNTRY, CONF_AREA):
             if key in self._entry.data:
                 attrs[key] = self._entry.data[key]
+        if names := self._entry.data.get(CONF_LAKE_NAMES):
+            language = self.hass.config.language[:2].upper()
+            if name := names.get(language) or names.get("EN"):
+                attrs["lake"] = name
 
         return attrs
 
@@ -213,7 +226,7 @@ class SeaTemperatureSensor(CoordinatorEntity, SensorEntity):
 
 
 class SeaStateSensor(SeaTemperatureSensor):
-    """The waves or the current at a place by the sea."""
+    """The air temperature at a place, or the waves or the current by the sea."""
 
     @property
     def _reading(self) -> dict[str, Any]:
@@ -231,7 +244,7 @@ class SeaStateSensor(SeaTemperatureSensor):
 
     @property
     def native_value(self) -> float | None:
-        """Return the wave height or the speed of the current."""
+        """Return the temperature, the wave height or the speed of the current."""
         return self._reading.get("value")
 
     @property
